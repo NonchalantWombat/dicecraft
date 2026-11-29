@@ -510,6 +510,25 @@ impl eframe::App for DiceCraftApp {
                 }
 
                 ui.separator();
+                let tip_btn = egui::Button::new(
+                    egui::RichText::new("Tips Appreciated")
+                        .color(egui::Color32::BLACK)
+                        .strong(),
+                )
+                .fill(egui::Color32::from_rgb(0xFF, 0xDD, 0x00))
+                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::BLACK))
+                .rounding(egui::Rounding::same(5.0));
+                if ui
+                    .add(tip_btn)
+                    .on_hover_text("Support DiceCraft on Buy Me a Coffee")
+                    .clicked()
+                {
+                    ctx.open_url(egui::OpenUrl::new_tab(
+                        "https://www.buymeacoffee.com/NonchalantWombat",
+                    ));
+                }
+
+                ui.separator();
                 if ui.button("Save Preset").clicked() {
                     self.trigger_save_preset();
                 }
