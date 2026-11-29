@@ -338,6 +338,7 @@ impl DiceConfig {
         }
     }
 
+    #[allow(dead_code)]
     pub fn switch_type(&mut self, dice_type: DiceType) {
         if self.dice_type != dice_type {
             self.dice_type = dice_type;

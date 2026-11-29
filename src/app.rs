@@ -1,14 +1,18 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 
+use crate::export_zip::{build_dice_set_zip, ExportFormat};
 use crate::icon::draw_polyhedral_icon;
 use crate::mesh_gen::{build_dice_mesh, DiceMesh};
 use crate::model::{
     curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType, EngraveMode,
     DEFAULT_CURVE_TOLERANCE,
 };
-use crate::stl::{to_ascii_stl, to_binary_stl};
+use crate::step::to_step;
+use crate::stl::to_ascii_stl;
 use crate::viewport::{DiceGlRenderer, OrbitCamera};
 
 #[derive(Clone)]
@@ -17,18 +21,45 @@ struct FontEntry {
     bytes: Arc<[u8]>,
 }
 
+/// JSON preset wrapper supporting either a single die or an entire saved multi-dice set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PresetFile {
+    FullSet {
+        active_type: DiceType,
+        configs: Vec<DiceConfig>,
+    },
+    Single(DiceConfig),
+}
+
 enum AsyncEvent {
     LoadedFont { name: String, bytes: Vec<u8> },
-    LoadedSvg { face_idx: usize, name: String, svg: String },
+    LoadedSvg {
+        dice_type: DiceType,
+        face_idx: usize,
+        name: String,
+        svg: String,
+    },
     LoadedCoinOutlineSvg { name: String, svg: String },
-    LoadedPreset(DiceConfig),
+    LoadedPreset(PresetFile),
     Status(String),
 }
 
 pub struct DiceCraftApp {
-    config: DiceConfig,
+    active_type: DiceType,
+    /// Independent configuration per dice type so switching never loses edits.
+    configs: HashMap<DiceType, DiceConfig>,
+    /// Independent font selection per dice type.
+    font_per_type: HashMap<DiceType, usize>,
+    /// Dice types that have been saved or modified by the user.
+    saved_types: HashSet<DiceType>,
+
+    /// Batch export selection checkboxes per dice type.
+    export_selected: HashMap<DiceType, bool>,
+    export_format: ExportFormat,
+    show_export_window: bool,
+
     fonts: Vec<FontEntry>,
-    selected_font: usize,
     selected_face: usize,
     camera: OrbitCamera,
     wireframe: bool,
@@ -57,19 +88,34 @@ impl DiceCraftApp {
         }
         fonts.sort_by(|a, b| a.name.cmp(&b.name));
 
-        let config = DiceConfig::default();
+        let active_type = DiceType::D20;
+        let mut configs = HashMap::new();
+        let mut font_per_type = HashMap::new();
+        let mut export_selected = HashMap::new();
+        for dt in DiceType::ALL {
+            configs.insert(dt, DiceConfig::for_type(dt));
+            font_per_type.insert(dt, 0);
+            export_selected.insert(dt, dt == active_type);
+        }
+
+        let initial_cfg = &configs[&active_type];
         let mesh = if let Some(font) = fonts.first() {
-            build_dice_mesh(&config, &font.bytes)
+            build_dice_mesh(initial_cfg, &font.bytes)
         } else {
-            build_dice_mesh(&config, &[])
+            build_dice_mesh(initial_cfg, &[])
         };
 
         let gl_renderer = cc.gl.as_ref().map(|gl| DiceGlRenderer::new(gl));
 
         Self {
-            config,
+            active_type,
+            configs,
+            font_per_type,
+            saved_types: HashSet::new(),
+            export_selected,
+            export_format: ExportFormat::StlAscii,
+            show_export_window: false,
             fonts,
-            selected_font: 0,
             selected_face: 0,
             camera: OrbitCamera::default(),
             wireframe: false,
@@ -77,22 +123,46 @@ impl DiceCraftApp {
             mesh: Arc::new(mesh),
             mesh_generation: 1,
             dirty: false,
-            status_message: "Ready — drag viewport to orbit, scroll to zoom.".into(),
+            status_message: "Ready — edits per dice type are retained automatically when switching."
+                .into(),
             gl_renderer: Arc::new(Mutex::new(gl_renderer)),
             async_inbox: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    fn current_font_bytes(&self) -> &[u8] {
+    fn active_config(&self) -> &DiceConfig {
+        &self.configs[&self.active_type]
+    }
+
+    fn active_config_mut(&mut self) -> &mut DiceConfig {
+        self.configs
+            .entry(self.active_type)
+            .or_insert_with(|| DiceConfig::for_type(self.active_type))
+    }
+
+    fn font_index_for(&self, dt: DiceType) -> usize {
+        self.font_per_type.get(&dt).copied().unwrap_or(0)
+    }
+
+    fn font_bytes_for(&self, dt: DiceType) -> &[u8] {
+        let idx = self.font_index_for(dt);
         self.fonts
-            .get(self.selected_font)
+            .get(idx)
+            .or_else(|| self.fonts.first())
             .map(|f| f.bytes.as_ref())
             .unwrap_or(&[])
     }
 
+    fn mark_active_modified(&mut self) {
+        self.saved_types.insert(self.active_type);
+        self.export_selected.insert(self.active_type, true);
+        self.dirty = true;
+    }
+
     fn rebuild_mesh(&mut self) {
-        let font_bytes = self.current_font_bytes().to_vec();
-        let mesh = build_dice_mesh(&self.config, &font_bytes);
+        let font_bytes = self.font_bytes_for(self.active_type).to_vec();
+        let cfg = self.active_config().clone();
+        let mesh = build_dice_mesh(&cfg, &font_bytes);
         if let Some(w) = mesh.warnings.first() {
             self.status_message = format!("Warning: {w}");
         }
@@ -114,38 +184,76 @@ impl DiceCraftApp {
                             name: name.clone(),
                             bytes: Arc::from(bytes),
                         });
-                        self.selected_font = self.fonts.len() - 1;
-                        self.dirty = true;
+                        let new_idx = self.fonts.len() - 1;
+                        self.font_per_type.insert(self.active_type, new_idx);
+                        self.mark_active_modified();
                         self.status_message = format!("Loaded font: {name}");
                     } else {
                         self.status_message = format!("Failed to parse font: {name}");
                     }
                 }
                 AsyncEvent::LoadedSvg {
+                    dice_type,
                     face_idx,
                     name,
                     svg,
                 } => {
-                    if let Some(face) = self.config.faces.get_mut(face_idx) {
-                        face.custom_svg = Some(svg);
-                        face.custom_svg_name = Some(name.clone());
-                        self.dirty = true;
-                        self.status_message =
-                            format!("Applied SVG '{name}' to Face {}", face_idx + 1);
+                    if let Some(cfg) = self.configs.get_mut(&dice_type) {
+                        if let Some(face) = cfg.faces.get_mut(face_idx) {
+                            face.custom_svg = Some(svg);
+                            face.custom_svg_name = Some(name.clone());
+                            self.saved_types.insert(dice_type);
+                            self.export_selected.insert(dice_type, true);
+                            if dice_type == self.active_type {
+                                self.dirty = true;
+                            }
+                            self.status_message = format!(
+                                "Applied SVG '{name}' to {} Face {}",
+                                dice_type.label(),
+                                face_idx + 1
+                            );
+                        }
                     }
                 }
                 AsyncEvent::LoadedCoinOutlineSvg { name, svg } => {
-                    self.config.coin_outline_svg = Some(svg);
-                    self.config.coin_outline_svg_name = Some(name.clone());
-                    self.dirty = true;
+                    if let Some(cfg) = self.configs.get_mut(&DiceType::D2) {
+                        cfg.coin_outline_svg = Some(svg);
+                        cfg.coin_outline_svg_name = Some(name.clone());
+                    }
+                    self.saved_types.insert(DiceType::D2);
+                    self.export_selected.insert(DiceType::D2, true);
+                    if self.active_type == DiceType::D2 {
+                        self.dirty = true;
+                    }
                     self.status_message = format!("Applied coin outline SVG: {name}");
                 }
-                AsyncEvent::LoadedPreset(cfg) => {
-                    self.config = cfg;
-                    self.selected_face = 0;
-                    self.dirty = true;
-                    self.status_message = "Loaded preset.".into();
-                }
+                AsyncEvent::LoadedPreset(preset) => match preset {
+                    PresetFile::Single(cfg) => {
+                        let dt = cfg.dice_type;
+                        self.configs.insert(dt, cfg);
+                        self.saved_types.insert(dt);
+                        self.export_selected.insert(dt, true);
+                        self.active_type = dt;
+                        self.selected_face = 0;
+                        self.dirty = true;
+                        self.status_message = format!("Loaded {} preset.", dt.full_name());
+                    }
+                    PresetFile::FullSet {
+                        active_type,
+                        configs,
+                    } => {
+                        for cfg in configs {
+                            let dt = cfg.dice_type;
+                            self.configs.insert(dt, cfg);
+                            self.saved_types.insert(dt);
+                            self.export_selected.insert(dt, true);
+                        }
+                        self.active_type = active_type;
+                        self.selected_face = 0;
+                        self.dirty = true;
+                        self.status_message = "Loaded full dice set preset.".into();
+                    }
+                },
                 AsyncEvent::Status(msg) => {
                     self.status_message = msg;
                 }
@@ -168,11 +276,13 @@ impl DiceCraftApp {
     }
 
     fn trigger_load_svg(&self, face_idx: usize) {
+        let dice_type = self.active_type;
         let inbox = self.async_inbox.clone();
         spawn_file_pick("Load Custom Face SVG", &["svg"], move |name, bytes| {
             match String::from_utf8(bytes) {
                 Ok(svg) => {
                     inbox.lock().unwrap().push(AsyncEvent::LoadedSvg {
+                        dice_type,
                         face_idx,
                         name,
                         svg,
@@ -210,33 +320,91 @@ impl DiceCraftApp {
         );
     }
 
-    fn trigger_export_stl(&self, binary: bool) {
-        let mesh = self.mesh.clone();
-        let default_name = format!(
-            "dicecraft_{}_{}.stl",
-            self.config.dice_type.label().to_lowercase(),
-            if binary { "bin" } else { "ascii" }
-        );
-        let bytes = if binary {
-            to_binary_stl(&mesh)
+    fn active_file_stem(&self) -> String {
+        let cfg = self.active_config();
+        if cfg.dice_type == DiceType::DX {
+            format!("dicecraft_dx_{}", cfg.dx_sides)
         } else {
-            to_ascii_stl(&mesh, self.config.dice_type.label()).into_bytes()
-        };
+            format!(
+                "dicecraft_{}",
+                cfg.dice_type
+                    .label()
+                    .to_lowercase()
+                    .replace('-', "_")
+                    .replace('%', "100")
+            )
+        }
+    }
+
+    fn trigger_export_ascii_stl(&self) {
+        let mesh = self.mesh.clone();
+        let stem = self.active_file_stem();
+        let default_name = format!("{stem}.stl");
+        let bytes = to_ascii_stl(&mesh, &stem).into_bytes();
         let inbox = self.async_inbox.clone();
         spawn_file_save(&default_name, &["stl"], bytes, move |msg| {
             inbox.lock().unwrap().push(AsyncEvent::Status(msg));
         });
     }
 
+    fn trigger_export_step(&self) {
+        let cfg = self.active_config();
+        let font_bytes = self.font_bytes_for(self.active_type);
+        let stem = self.active_file_stem();
+        let default_name = format!("{stem}.step");
+        let bytes = to_step(cfg, font_bytes, &stem).into_bytes();
+        let inbox = self.async_inbox.clone();
+        spawn_file_save(&default_name, &["step", "stp"], bytes, move |msg| {
+            inbox.lock().unwrap().push(AsyncEvent::Status(msg));
+        });
+    }
+
+    fn trigger_export_selected_zip(&mut self) {
+        let selected_types: Vec<DiceType> = DiceType::ALL
+            .into_iter()
+            .filter(|dt| self.export_selected.get(dt).copied().unwrap_or(false))
+            .collect();
+
+        if selected_types.is_empty() {
+            self.status_message = "Select at least one dice type to export.".into();
+            return;
+        }
+
+        let items: Vec<(&DiceConfig, &[u8])> = selected_types
+            .iter()
+            .map(|&dt| (&self.configs[&dt], self.font_bytes_for(dt)))
+            .collect();
+
+        match build_dice_set_zip(&items, self.export_format) {
+            Ok(zip_bytes) => {
+                let count = selected_types.len();
+                let fmt = self.export_format.label();
+                let inbox = self.async_inbox.clone();
+                spawn_file_save("dicecraft_set.zip", &["zip"], zip_bytes, move |msg| {
+                    inbox
+                        .lock()
+                        .unwrap()
+                        .push(AsyncEvent::Status(format!("{msg} ({count} dice, {fmt})")));
+                });
+            }
+            Err(e) => {
+                self.status_message = format!("ZIP export failed: {e}");
+            }
+        }
+    }
+
     fn trigger_save_preset(&self) {
-        let default_name = format!(
-            "dicecraft_{}.json",
-            self.config.dice_type.label().to_lowercase()
-        );
-        match serde_json::to_vec_pretty(&self.config) {
+        let preset = PresetFile::FullSet {
+            active_type: self.active_type,
+            configs: DiceType::ALL
+                .into_iter()
+                .filter_map(|dt| self.configs.get(&dt).cloned())
+                .collect(),
+        };
+        match serde_json::to_vec_pretty(&preset) {
             Ok(bytes) => {
                 let inbox = self.async_inbox.clone();
-                spawn_file_save(&default_name, &["json"], bytes, move |msg| {
+                spawn_file_save("dicecraft_set.json", &["json"], bytes, move |msg| {
                     inbox.lock().unwrap().push(AsyncEvent::Status(msg));
                 });
             }
@@ -252,8 +420,8 @@ impl DiceCraftApp {
     fn trigger_load_preset(&self) {
         let inbox = self.async_inbox.clone();
         spawn_file_pick("Load DiceCraft Preset", &["json"], move |_name, bytes| {
-            match serde_json::from_slice::<DiceConfig>(&bytes) {
-                Ok(cfg) => inbox.lock().unwrap().push(AsyncEvent::LoadedPreset(cfg)),
+            match serde_json::from_slice::<PresetFile>(&bytes) {
+                Ok(preset) => inbox.lock().unwrap().push(AsyncEvent::LoadedPreset(preset)),
                 Err(e) => inbox
                     .lock()
                     .unwrap()
@@ -270,31 +438,75 @@ impl eframe::App for DiceCraftApp {
             self.rebuild_mesh();
         }
 
-        // Top toolbar with polyhedral icon in the top-left (replaces text title)
+        // Top toolbar
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 draw_polyhedral_icon(ui, 26.0);
                 ui.separator();
 
                 for dt in DiceType::ALL {
-                    let selected = self.config.dice_type == dt;
-                    let resp = ui
-                        .selectable_label(selected, dt.label())
-                        .on_hover_text(dt.full_name());
+                    let selected = self.active_type == dt;
+                    let is_saved = self.saved_types.contains(&dt);
+                    let label = if is_saved {
+                        format!("{} •", dt.label())
+                    } else {
+                        dt.label().to_string()
+                    };
+                    let hover = if is_saved {
+                        format!("{} (saved edits retained)", dt.full_name())
+                    } else {
+                        dt.full_name().to_string()
+                    };
+                    let resp = ui.selectable_label(selected, label).on_hover_text(hover);
                     if resp.clicked() && !selected {
-                        self.config.switch_type(dt);
-                        self.selected_face = 0;
+                        self.active_type = dt;
+                        let max_face = self.active_config().faces.len().saturating_sub(1);
+                        self.selected_face = self.selected_face.min(max_face);
                         self.dirty = true;
                         self.status_message = format!("Switched to {}", dt.full_name());
                     }
                 }
 
                 ui.separator();
-                if ui.button("Export STL (Binary)").clicked() {
-                    self.trigger_export_stl(true);
+                if ui
+                    .button("Save Die")
+                    .on_hover_text("Save this die configuration independently for batch export")
+                    .clicked()
+                {
+                    self.saved_types.insert(self.active_type);
+                    self.export_selected.insert(self.active_type, true);
+                    self.status_message = format!(
+                        "Saved {} configuration ({} dice saved in set).",
+                        self.active_type.full_name(),
+                        self.saved_types.len()
+                    );
                 }
+                if ui
+                    .button("Reset Die")
+                    .on_hover_text("Reset only the currently viewed die to defaults")
+                    .clicked()
+                {
+                    let dt = self.active_type;
+                    self.configs.insert(dt, DiceConfig::for_type(dt));
+                    self.saved_types.remove(&dt);
+                    self.selected_face = 0;
+                    self.dirty = true;
+                    self.status_message = format!("Reset {} to defaults.", dt.full_name());
+                }
+
+                ui.separator();
                 if ui.button("Export STL (ASCII)").clicked() {
-                    self.trigger_export_stl(false);
+                    self.trigger_export_ascii_stl();
+                }
+                if ui.button("Export STEP").clicked() {
+                    self.trigger_export_step();
+                }
+                if ui
+                    .selectable_label(self.show_export_window, "Export Set (.zip)…")
+                    .on_hover_text("Select multiple dice types and export all into a single .zip")
+                    .clicked()
+                {
+                    self.show_export_window = !self.show_export_window;
                 }
 
                 ui.separator();
@@ -314,15 +526,108 @@ impl eframe::App for DiceCraftApp {
             });
         });
 
+        // Batch Export Dice Set (.zip) modal window
+        if self.show_export_window {
+            let mut open = self.show_export_window;
+            let mut do_export_zip = false;
+            egui::Window::new("Export Dice Set (.zip)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    ui.label("Check the dice types to include in the .zip archive. All edits made to each die are retained.");
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Select All").clicked() {
+                            for dt in DiceType::ALL {
+                                self.export_selected.insert(dt, true);
+                            }
+                        }
+                        if ui.button("Select None").clicked() {
+                            for dt in DiceType::ALL {
+                                self.export_selected.insert(dt, false);
+                            }
+                        }
+                        if ui.button("Select Saved").clicked() {
+                            for dt in DiceType::ALL {
+                                let is_saved = self.saved_types.contains(&dt);
+                                self.export_selected.insert(dt, is_saved);
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    egui::Grid::new("export_dice_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            for (idx, dt) in DiceType::ALL.into_iter().enumerate() {
+                                let checked = self.export_selected.entry(dt).or_insert(false);
+                                let is_saved = self.saved_types.contains(&dt);
+                                let text = if dt == DiceType::DX {
+                                    let sides = self.configs[&dt].dx_sides;
+                                    if is_saved {
+                                        format!("DX ({sides} faces) [Saved]")
+                                    } else {
+                                        format!("DX ({sides} faces)")
+                                    }
+                                } else if is_saved {
+                                    format!("{} [Saved]", dt.label())
+                                } else {
+                                    dt.label().to_string()
+                                };
+                                ui.checkbox(checked, text).on_hover_text(dt.full_name());
+                                if idx % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+
+                    ui.separator();
+                    ui.label("Export Format:");
+                    ui.horizontal(|ui| {
+                        for fmt in [
+                            ExportFormat::StlAscii,
+                            ExportFormat::Step,
+                            ExportFormat::Both,
+                        ] {
+                            ui.selectable_value(&mut self.export_format, fmt, fmt.label());
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    let selected_count = DiceType::ALL
+                        .into_iter()
+                        .filter(|dt| self.export_selected.get(dt).copied().unwrap_or(false))
+                        .count();
+
+                    ui.horizontal(|ui| {
+                        let btn = egui::Button::new(format!(
+                            "Export {selected_count} Selected as .zip"
+                        ));
+                        if ui.add_enabled(selected_count > 0, btn).clicked() {
+                            do_export_zip = true;
+                        }
+                    });
+                });
+            self.show_export_window = open;
+            if do_export_zip {
+                self.trigger_export_selected_zip();
+            }
+        }
+
         // Bottom status bar
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status_message);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let type_text = if self.config.dice_type == DiceType::DX {
-                        format!("DX ({}-sided Trapezohedron)", self.config.dx_sides)
+                    let cfg = self.active_config();
+                    let type_text = if cfg.dice_type == DiceType::DX {
+                        format!("DX ({}-sided Trapezohedron)", cfg.dx_sides)
                     } else {
-                        self.config.dice_type.full_name().to_string()
+                        cfg.dice_type.full_name().to_string()
                     };
                     ui.label(format!(
                         "{type_text}  |  {} triangles  |  {} vertices",
@@ -339,342 +644,360 @@ impl eframe::App for DiceCraftApp {
             .default_width(265.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut modified = false;
+                    let mut load_coin_svg = false;
+                    let mut load_font = false;
+                    let active_type = self.active_type;
+
                     ui.heading("Die Dimensions");
                     ui.separator();
 
-                    match self.config.dice_type {
-                        DiceType::D2 => {
-                            ui.label("Coin Diameter (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 8.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label("Coin Thickness (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.coin_thickness_mm, 1.0..=10.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Coin Outline SVG…").clicked() {
-                                    self.trigger_load_coin_outline_svg();
-                                }
-                                if self.config.coin_outline_svg.is_some()
-                                    && ui.button("Reset Circle").clicked()
+                    {
+                        let cfg = self.active_config_mut();
+                        match active_type {
+                            DiceType::D2 => {
+                                ui.label("Coin Diameter (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 8.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
                                 {
-                                    self.config.coin_outline_svg = None;
-                                    self.config.coin_outline_svg_name = None;
-                                    self.dirty = true;
+                                    modified = true;
                                 }
-                            });
-                            if let Some(name) = &self.config.coin_outline_svg_name {
-                                ui.small(format!("Outline SVG: {name}"));
-                            } else {
-                                ui.small("Outline: Standard Circle");
-                            }
-                        }
-                        DiceType::CrystalD4 => {
-                            ui.label("Width (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 6.0..=40.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label("Body Face Length (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.height_mm, 6.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label("Tip Height (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.crystal_tip_mm, 2.0..=25.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                        }
-                        DiceType::D10 | DiceType::D100 => {
-                            ui.label("Width / Diameter (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 8.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label("Height / Length (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.height_mm, 8.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                        }
-                        DiceType::RhombicD12 => {
-                            ui.label("Width (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 8.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label("Height / Length (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.height_mm, 8.0..=60.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                        }
-                        DiceType::DX => {
-                            ui.label("Number of Faces (even, 6–100)");
-                            let mut sides = self.config.dx_sides;
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut sides, 6..=100)
-                                        .step_by(2.0)
-                                        .suffix(" faces"),
-                                )
-                                .changed()
-                            {
-                                self.config.set_dx_sides(sides);
-                                if self.selected_face >= self.config.faces.len() {
-                                    self.selected_face =
-                                        self.config.faces.len().saturating_sub(1);
+                                ui.add_space(4.0);
+                                ui.label("Coin Thickness (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.coin_thickness_mm, 1.0..=10.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
                                 }
-                                self.dirty = true;
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Coin Outline SVG…").clicked() {
+                                        load_coin_svg = true;
+                                    }
+                                    if cfg.coin_outline_svg.is_some()
+                                        && ui.button("Reset Circle").clicked()
+                                    {
+                                        cfg.coin_outline_svg = None;
+                                        cfg.coin_outline_svg_name = None;
+                                        modified = true;
+                                    }
+                                });
+                                if let Some(name) = &cfg.coin_outline_svg_name {
+                                    ui.small(format!("Outline SVG: {name}"));
+                                } else {
+                                    ui.small("Outline: Standard Circle");
+                                }
                             }
-                            ui.add_space(4.0);
-                            ui.label("Width / Diameter (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 10.0..=80.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
+                            DiceType::CrystalD4 => {
+                                ui.label("Width (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 6.0..=40.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Body Face Length (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 6.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Tip Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.crystal_tip_mm, 2.0..=25.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
                             }
-                            ui.add_space(4.0);
-                            ui.label("Height / Length (mm)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.height_mm, 10.0..=80.0)
-                                        .suffix(" mm"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
+                            DiceType::D10 | DiceType::D100 | DiceType::RhombicD12 => {
+                                let w_label = if active_type == DiceType::RhombicD12 {
+                                    "Width (mm)"
+                                } else {
+                                    "Width / Diameter (mm)"
+                                };
+                                ui.label(w_label);
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 8.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Height / Length (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 8.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                            DiceType::DX => {
+                                ui.label("Number of Faces (even, 6–100)");
+                                let mut sides = cfg.dx_sides;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut sides, 6..=100)
+                                            .step_by(2.0)
+                                            .suffix(" faces"),
+                                    )
+                                    .changed()
+                                {
+                                    cfg.set_dx_sides(sides);
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Width / Diameter (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 10.0..=80.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Height / Length (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 10.0..=80.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                            _ => {
+                                ui.label("Size (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 8.0..=50.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
                             }
                         }
-                        // Regular polyhedra: D4, D6, D8, D12, D20
-                        _ => {
-                            ui.label("Size (mm)");
+
+                        ui.add_space(8.0);
+                        ui.heading("Edges & Corners");
+                        ui.separator();
+
+                        if active_type != DiceType::D2 {
+                            ui.label("Vertex Chamfer (mm)")
+                                .on_hover_text("Chops each vertex evenly toward the centroid.");
                             if ui
                                 .add(
-                                    egui::Slider::new(&mut self.config.size_mm, 8.0..=50.0)
+                                    egui::Slider::new(&mut cfg.chamfer_mm, 0.0..=5.0)
+                                        .step_by(0.05)
                                         .suffix(" mm"),
                                 )
                                 .changed()
                             {
-                                self.dirty = true;
+                                modified = true;
                             }
                         }
-                    }
 
-                    ui.add_space(8.0);
-                    ui.heading("Edges & Corners");
-                    ui.separator();
-
-                    if self.config.dice_type != DiceType::D2 {
-                        ui.label("Vertex Chamfer (mm)")
-                            .on_hover_text("Chops each vertex evenly toward the centroid.");
+                        ui.add_space(4.0);
+                        ui.label("Edge Fillet Radius (mm)")
+                            .on_hover_text("Rounds every edge and corner with a smooth fillet.");
                         if ui
                             .add(
-                                egui::Slider::new(&mut self.config.chamfer_mm, 0.0..=5.0)
+                                egui::Slider::new(&mut cfg.fillet_radius_mm, 0.0..=4.0)
                                     .step_by(0.05)
                                     .suffix(" mm"),
                             )
                             .changed()
                         {
-                            self.dirty = true;
+                            modified = true;
                         }
-                    }
 
-                    ui.add_space(4.0);
-                    ui.label("Edge Fillet Radius (mm)")
-                        .on_hover_text("Rounds every edge and corner with a smooth fillet.");
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.config.fillet_radius_mm, 0.0..=4.0)
-                                .step_by(0.05)
-                                .suffix(" mm"),
-                        )
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
+                        if cfg.fillet_radius_mm > 0.01 {
+                            ui.label("Fillet Smoothness");
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut cfg.fillet_segments, 2..=12)
+                                        .suffix(" seg"),
+                                )
+                                .changed()
+                            {
+                                modified = true;
+                            }
+                        }
 
-                    if self.config.fillet_radius_mm > 0.01 {
-                        ui.label("Fillet Smoothness");
+                        ui.add_space(8.0);
+                        ui.heading("Face Relief");
+                        ui.separator();
+
+                        ui.horizontal(|ui| {
+                            for mode in [EngraveMode::Engrave, EngraveMode::Emboss] {
+                                if ui
+                                    .selectable_value(&mut cfg.engrave_mode, mode, mode.label())
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.label("Engrave / Emboss Depth (mm)");
                         if ui
                             .add(
-                                egui::Slider::new(&mut self.config.fillet_segments, 2..=12)
-                                    .suffix(" seg"),
+                                egui::Slider::new(&mut cfg.depth_mm, 0.1..=3.0).suffix(" mm"),
                             )
                             .changed()
                         {
-                            self.dirty = true;
+                            modified = true;
                         }
-                    }
 
-                    ui.add_space(8.0);
-                    ui.heading("Face Relief");
-                    ui.separator();
-
-                    ui.horizontal(|ui| {
-                        for mode in [EngraveMode::Engrave, EngraveMode::Emboss] {
-                            if ui
-                                .selectable_value(&mut self.config.engrave_mode, mode, mode.label())
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
+                        ui.add_space(4.0);
+                        ui.label("Global Glyph Scale");
+                        if ui
+                            .add(egui::Slider::new(&mut cfg.glyph_scale, 0.25..=1.25))
+                            .changed()
+                        {
+                            modified = true;
                         }
-                    });
 
-                    ui.add_space(4.0);
-                    ui.label("Engrave / Emboss Depth (mm)");
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.config.depth_mm, 0.1..=3.0)
-                                .suffix(" mm"),
-                        )
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
+                        if ui
+                            .checkbox(&mut cfg.underline_6_9, "Underline 6 and 9")
+                            .changed()
+                        {
+                            modified = true;
+                        }
 
-                    ui.add_space(4.0);
-                    ui.label("Global Glyph Scale");
-                    if ui
-                        .add(egui::Slider::new(&mut self.config.glyph_scale, 0.25..=1.25))
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
-
-                    if ui
-                        .checkbox(&mut self.config.underline_6_9, "Underline 6 and 9")
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
-
-                    // Intuitive Curve Detail slider (0 = Draft 0.01, 50 = Default 0.001, 100 = Ultra 0.0001)
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Curve Detail");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if (self.config.curve_tolerance - DEFAULT_CURVE_TOLERANCE).abs() > 1e-6
-                                && ui.small_button("Reset").clicked()
-                            {
-                                self.config.curve_tolerance = DEFAULT_CURVE_TOLERANCE;
-                                self.dirty = true;
-                            }
-                            ui.small(format!("tol {:.4}", self.config.curve_tolerance));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Curve Detail");
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if (cfg.curve_tolerance - DEFAULT_CURVE_TOLERANCE).abs() > 1e-6
+                                        && ui.small_button("Reset").clicked()
+                                    {
+                                        cfg.curve_tolerance = DEFAULT_CURVE_TOLERANCE;
+                                        modified = true;
+                                    }
+                                    ui.small(format!("tol {:.4}", cfg.curve_tolerance));
+                                },
+                            );
                         });
-                    });
-                    let mut detail = curve_detail_from_tolerance(self.config.curve_tolerance);
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut detail, 0.0..=100.0)
-                                .step_by(1.0)
-                                .suffix("%"),
-                        )
-                        .on_hover_text("Higher = smoother font & SVG curves (50% = 0.001 default)")
-                        .changed()
-                    {
-                        self.config.curve_tolerance = tolerance_from_curve_detail(detail);
-                        self.dirty = true;
+                        let mut detail = curve_detail_from_tolerance(cfg.curve_tolerance);
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut detail, 0.0..=100.0)
+                                    .step_by(1.0)
+                                    .suffix("%"),
+                            )
+                            .on_hover_text(
+                                "Higher = smoother font & SVG curves (50% = 0.001 default)",
+                            )
+                            .changed()
+                        {
+                            cfg.curve_tolerance = tolerance_from_curve_detail(detail);
+                            modified = true;
+                        }
+                    }
+
+                    // Clamp selected face if DX face count shrunk
+                    let face_len = self.active_config().faces.len();
+                    if self.selected_face >= face_len {
+                        self.selected_face = face_len.saturating_sub(1);
                     }
 
                     ui.add_space(10.0);
                     ui.heading("Typography");
                     ui.separator();
 
+                    let mut cur_font_idx = self.font_index_for(active_type);
                     let current_font_name = self
                         .fonts
-                        .get(self.selected_font)
+                        .get(cur_font_idx)
                         .map(|f| f.name.as_str())
-                        .unwrap_or("None");
+                        .unwrap_or("None")
+                        .to_string();
 
                     egui::ComboBox::from_label("Font")
                         .selected_text(current_font_name)
                         .show_ui(ui, |ui| {
                             for (i, f) in self.fonts.iter().enumerate() {
                                 if ui
-                                    .selectable_value(&mut self.selected_font, i, &f.name)
+                                    .selectable_value(&mut cur_font_idx, i, &f.name)
                                     .changed()
                                 {
-                                    self.dirty = true;
+                                    self.font_per_type.insert(active_type, cur_font_idx);
+                                    modified = true;
                                 }
                             }
                         });
 
                     if ui.button("Load Custom Font (.ttf / .otf)…").clicked() {
-                        self.trigger_load_font();
+                        load_font = true;
                     }
 
                     ui.add_space(10.0);
                     ui.heading("Preview Appearance");
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Die Color:");
-                        ui.color_edit_button_rgb(&mut self.config.body_color);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Ink Color:");
-                        ui.color_edit_button_rgb(&mut self.config.ink_color);
-                    });
+                    let mut color_changed = false;
+                    {
+                        let cfg = self.active_config_mut();
+                        ui.horizontal(|ui| {
+                            ui.label("Die Color:");
+                            if ui.color_edit_button_rgb(&mut cfg.body_color).changed() {
+                                color_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Ink Color:");
+                            if ui.color_edit_button_rgb(&mut cfg.ink_color).changed() {
+                                color_changed = true;
+                            }
+                        });
+                    }
+                    if color_changed {
+                        self.saved_types.insert(active_type);
+                    }
+
+                    if modified {
+                        self.mark_active_modified();
+                    }
+                    if load_coin_svg {
+                        self.trigger_load_coin_outline_svg();
+                    }
+                    if load_font {
+                        self.trigger_load_font();
+                    }
                 });
             });
 
@@ -690,6 +1013,20 @@ impl eframe::App for DiceCraftApp {
                 );
                 ui.separator();
 
+                let face_badges: Vec<String> = self
+                    .active_config()
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        if f.custom_svg.is_some() {
+                            format!("#{} [SVG]", i + 1)
+                        } else {
+                            format!("#{}: {}", i + 1, f.text)
+                        }
+                    })
+                    .collect();
+
                 egui::ScrollArea::vertical()
                     .id_salt("face_list_scroll")
                     .max_height(190.0)
@@ -698,13 +1035,7 @@ impl eframe::App for DiceCraftApp {
                             .num_columns(4)
                             .spacing([6.0, 6.0])
                             .show(ui, |ui| {
-                                for i in 0..self.config.faces.len() {
-                                    let f = &self.config.faces[i];
-                                    let badge = if f.custom_svg.is_some() {
-                                        format!("#{} [SVG]", i + 1)
-                                    } else {
-                                        format!("#{}: {}", i + 1, f.text)
-                                    };
+                                for (i, badge) in face_badges.iter().enumerate() {
                                     let is_sel = self.selected_face == i;
                                     if ui.selectable_label(is_sel, badge).clicked() {
                                         self.selected_face = i;
@@ -726,8 +1057,9 @@ impl eframe::App for DiceCraftApp {
                 let face_idx = self.selected_face;
                 let mut load_svg_clicked = false;
                 let mut focus_clicked = false;
+                let mut face_modified = false;
 
-                if let Some(face_cfg) = self.config.faces.get_mut(face_idx) {
+                if let Some(face_cfg) = self.active_config_mut().faces.get_mut(face_idx) {
                     ui.horizontal(|ui| {
                         ui.strong(format!("Face {}", face_idx + 1));
                         if ui.small_button("Focus Camera").clicked() {
@@ -740,7 +1072,7 @@ impl eframe::App for DiceCraftApp {
                         ui.label("Text:");
                         let resp = ui.text_edit_singleline(&mut face_cfg.text);
                         if resp.changed() {
-                            self.dirty = true;
+                            face_modified = true;
                         }
                     });
 
@@ -752,7 +1084,7 @@ impl eframe::App for DiceCraftApp {
                         if face_cfg.custom_svg.is_some() && ui.button("Clear SVG").clicked() {
                             face_cfg.custom_svg = None;
                             face_cfg.custom_svg_name = None;
-                            self.dirty = true;
+                            face_modified = true;
                         }
                     });
                     if let Some(svg_name) = &face_cfg.custom_svg_name {
@@ -765,7 +1097,7 @@ impl eframe::App for DiceCraftApp {
                         .add(egui::Slider::new(&mut face_cfg.scale, 0.2..=2.0))
                         .changed()
                     {
-                        self.dirty = true;
+                        face_modified = true;
                     }
 
                     ui.label("Rotation (deg)");
@@ -776,7 +1108,7 @@ impl eframe::App for DiceCraftApp {
                         )
                         .changed()
                     {
-                        self.dirty = true;
+                        face_modified = true;
                     }
 
                     ui.label("Offset X");
@@ -784,7 +1116,7 @@ impl eframe::App for DiceCraftApp {
                         .add(egui::Slider::new(&mut face_cfg.offset_x, -0.6..=0.6))
                         .changed()
                     {
-                        self.dirty = true;
+                        face_modified = true;
                     }
 
                     ui.label("Offset Y");
@@ -792,7 +1124,7 @@ impl eframe::App for DiceCraftApp {
                         .add(egui::Slider::new(&mut face_cfg.offset_y, -0.6..=0.6))
                         .changed()
                     {
-                        self.dirty = true;
+                        face_modified = true;
                     }
 
                     ui.add_space(6.0);
@@ -801,10 +1133,13 @@ impl eframe::App for DiceCraftApp {
                         face_cfg.rotation_deg = 0.0;
                         face_cfg.offset_x = 0.0;
                         face_cfg.offset_y = 0.0;
-                        self.dirty = true;
+                        face_modified = true;
                     }
                 }
 
+                if face_modified {
+                    self.mark_active_modified();
+                }
                 if load_svg_clicked {
                     self.trigger_load_svg(face_idx);
                 }
@@ -842,8 +1177,8 @@ impl eframe::App for DiceCraftApp {
                 let camera = self.camera;
                 let mesh = self.mesh.clone();
                 let generation = self.mesh_generation;
-                let body_color = self.config.body_color;
-                let ink_color = self.config.ink_color;
+                let body_color = self.active_config().body_color;
+                let ink_color = self.active_config().ink_color;
                 let selected_face = Some(self.selected_face);
                 let wireframe = self.wireframe;
                 let renderer_arc = self.gl_renderer.clone();

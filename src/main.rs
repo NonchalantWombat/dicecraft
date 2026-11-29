@@ -1,8 +1,10 @@
 mod app;
+mod export_zip;
 mod icon;
 mod mesh_gen;
 mod model;
 mod polyhedra;
+mod step;
 mod stl;
 mod vector_2d;
 mod viewport;
@@ -70,13 +72,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+    use zip::ZipArchive;
+
+    use crate::export_zip::{build_dice_set_zip, ExportFormat};
     use crate::mesh_gen::build_dice_mesh;
     use crate::model::{
         curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType,
         EngraveMode, DEFAULT_CURVE_TOLERANCE,
     };
     use crate::polyhedra::generate_polyhedron;
-    use crate::stl::{to_ascii_stl, to_binary_stl};
+    use crate::step::to_step;
+    use crate::stl::to_ascii_stl;
 
     fn default_font_bytes() -> Vec<u8> {
         let defs = eframe::egui::FontDefinitions::default();
@@ -111,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn mesh_generation_and_stl_export_all_dice() {
+    fn mesh_generation_stl_and_step_export_all_dice() {
         let font = default_font_bytes();
         for dt in DiceType::ALL {
             for mode in [EngraveMode::Engrave, EngraveMode::Emboss] {
@@ -122,13 +129,92 @@ mod tests {
                 assert_eq!(mesh.faces.len(), dt.face_count(cfg.dx_sides));
                 assert!(mesh.triangle_count() > dt.face_count(cfg.dx_sides) * 4);
 
-                let bin = to_binary_stl(&mesh);
-                assert_eq!(bin.len(), 84 + mesh.triangle_count() * 50);
-
                 let ascii = to_ascii_stl(&mesh, dt.label());
                 assert!(ascii.starts_with(&format!("solid {}", dt.label())));
                 assert!(ascii.trim_end().ends_with(&format!("endsolid {}", dt.label())));
+
+                let step = to_step(&cfg, &font, dt.label());
+                assert!(step.starts_with("ISO-10303-21;"));
+                assert!(step.contains("MANIFOLD_SOLID_BREP("));
+                assert!(step.contains("ADVANCED_BREP_SHAPE_REPRESENTATION("));
+                assert!(step.contains("CLOSED_SHELL("));
+                assert!(step.contains("ADVANCED_FACE("));
+                assert!(step.contains("SI_UNIT(.MILLI.,.METRE.)"));
+                assert!(!step.contains("FACETED_BREP("), "STEP must be true analytic B-Rep, not triangulated FACETED_BREP");
+                assert!(step.trim_end().ends_with("END-ISO-10303-21;"));
             }
+        }
+    }
+
+    #[test]
+    fn analytic_step_has_exact_brep_faces_and_manifold_edges() {
+        // 1. Blank sharp D6 => exact 6 PLANE ADVANCED_FACEs, 12 EDGE_CURVEs, 0 triangulation!
+        let mut d6 = DiceConfig::for_type(DiceType::D6);
+        for f in &mut d6.faces {
+            f.text.clear();
+        }
+        let step_d6 = to_step(&d6, &[], "D6_blank");
+        assert_eq!(step_d6.matches("=ADVANCED_FACE(").count(), 6);
+        assert_eq!(step_d6.matches("=EDGE_CURVE(").count(), 12);
+        assert_eq!(step_d6.matches("=ORIENTED_EDGE(").count(), 24);
+
+        // 2. Blank filleted D6 => 6 PLANE + 12 CYLINDRICAL_SURFACE + 8 SPHERICAL_SURFACE = 26 faces!
+        d6.fillet_radius_mm = 1.5;
+        let step_fillet = to_step(&d6, &[], "D6_fillet");
+        assert_eq!(step_fillet.matches("=ADVANCED_FACE(").count(), 26);
+        assert_eq!(step_fillet.matches("=CYLINDRICAL_SURFACE(").count(), 12);
+        assert_eq!(step_fillet.matches("=SPHERICAL_SURFACE(").count(), 8);
+        assert!(step_fillet.contains("=CIRCLE("));
+
+        // 3. Blank circular D2 coin => 2 PLANE + 2 half-CYLINDRICAL_SURFACE = 4 analytic faces!
+        let mut d2 = DiceConfig::for_type(DiceType::D2);
+        for f in &mut d2.faces {
+            f.text.clear();
+        }
+        let step_d2 = to_step(&d2, &[], "D2_blank");
+        assert_eq!(step_d2.matches("=ADVANCED_FACE(").count(), 4);
+        assert!(step_d2.contains("=CYLINDRICAL_SURFACE("));
+        assert!(step_d2.contains("=CIRCLE("));
+    }
+
+    #[test]
+    fn batch_zip_export_packages_selected_dice_with_edits() {
+        let font = default_font_bytes();
+        let mut d6 = DiceConfig::for_type(DiceType::D6);
+        d6.size_mm = 22.0;
+        d6.faces[0].text = "CRIT".into();
+
+        let mut d20 = DiceConfig::for_type(DiceType::D20);
+        d20.chamfer_mm = 1.0;
+
+        let mut dx = DiceConfig::for_type(DiceType::DX);
+        dx.set_dx_sides(12);
+
+        let items: Vec<(&DiceConfig, &[u8])> = vec![
+            (&d6, font.as_slice()),
+            (&d20, font.as_slice()),
+            (&dx, font.as_slice()),
+        ];
+
+        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both)
+            .expect("ZIP export should succeed");
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+            .expect("Output should be a valid ZIP archive");
+
+        // 3 dice x 2 formats (STL + STEP) = 6 files
+        assert_eq!(archive.len(), 6);
+        for expected in [
+            "dicecraft_d6.stl",
+            "dicecraft_d6.step",
+            "dicecraft_d20.stl",
+            "dicecraft_d20.step",
+            "dicecraft_dx_12.stl",
+            "dicecraft_dx_12.step",
+        ] {
+            assert!(
+                archive.by_name(expected).is_ok(),
+                "Expected {expected} inside dicecraft_set.zip"
+            );
         }
     }
 

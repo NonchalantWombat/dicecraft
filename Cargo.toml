@@ -16,6 +16,7 @@ usvg = "0.44"
 lyon_tessellation = "1.0"
 lyon_path = "1.0"
 rfd = "0.15"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 log = "0.4"
 
 # Native-only dependencies

@@ -20,7 +20,9 @@ A lightweight, cross-platform **Rust** application for designing, customizing, a
   - Per-face editing: customize text, scale, offset, rotation, or replace any individual face with a custom `.svg` file.
 - **Interactive 3D Viewport & Export**:
   - Hardware-accelerated OpenGL / WebGL2 preview with orbit/zoom camera, face-focusing, studio lighting, and wireframe mode.
-  - Export watertight **Binary** or **ASCII `.stl`** meshes in millimeter units, and save/load `.json` presets.
+  - Independent saved configurations per dice type so edits are retained when switching between dice.
+  - Export watertight **ASCII `.stl`** or **ISO 10303-21 `.step`** CAD solids in millimeter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
+  - Save and load `.json` presets (single die or full multi-dice set).
 
 ---
 
@@ -35,6 +37,7 @@ A lightweight, cross-platform **Rust** application for designing, customizing, a
 | `usvg` | SVG parsing and path normalization |
 | `lyon_path` / `lyon_tessellation` | Curve flattening and 2D polygon triangulation |
 | `rfd` | Native desktop and browser file open/save dialogs |
+| `zip` | In-memory `.zip` archive creation for batch multi-dice export |
 | `serde` / `serde_json` | JSON preset serialization |
 
 ---

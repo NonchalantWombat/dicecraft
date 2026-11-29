@@ -344,7 +344,7 @@ fn build_coin_mesh(config: &DiceConfig, font_bytes: &[u8]) -> DiceMesh {
     }
 }
 
-fn make_circle_contour(radius: f32, tolerance: f32) -> Contour {
+pub(crate) fn make_circle_contour(radius: f32, tolerance: f32) -> Contour {
     // Scale circle resolution smoothly with curve detail (48..192 segments).
     let segs = ((0.12 / tolerance.max(0.0001)).sqrt() * 8.0).clamp(48.0, 192.0) as usize;
     (0..segs)
@@ -355,7 +355,7 @@ fn make_circle_contour(radius: f32, tolerance: f32) -> Contour {
         .collect()
 }
 
-fn extract_coin_face_glyph_contours(
+pub(crate) fn extract_coin_face_glyph_contours(
     face: &PolyhedronFace,
     label_idx: usize,
     face_cfg: &FaceConfig,
@@ -497,7 +497,7 @@ fn extract_raw_glyph_contours(
     }
 }
 
-fn extract_face_glyph_contours(
+pub(crate) fn extract_face_glyph_contours(
     face: &PolyhedronFace,
     label_idx: usize,
     face_cfg: &FaceConfig,
