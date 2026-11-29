@@ -1,0 +1,231 @@
+mod app;
+mod icon;
+mod mesh_gen;
+mod model;
+mod polyhedra;
+mod stl;
+mod vector_2d;
+mod viewport;
+
+use app::DiceCraftApp;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> eframe::Result {
+    env_logger::init();
+    let native_options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([840.0, 560.0])
+            .with_title("DiceCraft — 3D Polyhedral Dice Generator")
+            .with_icon(std::sync::Arc::new(icon::create_window_icon())),
+        depth_buffer: 24,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "DiceCraft",
+        native_options,
+        Box::new(|cc| Ok(Box::new(DiceCraftApp::new(cc)))),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast;
+    console_error_panic_hook::set_once();
+
+    let web_options = eframe::WebOptions {
+        depth_buffer: 24,
+        ..Default::default()
+    };
+
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window()
+            .expect("No window")
+            .document()
+            .expect("No document");
+
+        if let Some(loading) = document.get_element_by_id("loading") {
+            loading.remove();
+        }
+
+        let canvas = document
+            .get_element_by_id("dicecraft_canvas")
+            .expect("Failed to find #dicecraft_canvas")
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .expect("#dicecraft_canvas is not a HtmlCanvasElement");
+
+        let start_result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                web_options,
+                Box::new(|cc| Ok(Box::new(DiceCraftApp::new(cc)))),
+            )
+            .await;
+
+        if let Err(e) = start_result {
+            log::error!("Failed to start DiceCraft web runner: {e:?}");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mesh_gen::build_dice_mesh;
+    use crate::model::{
+        curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType,
+        EngraveMode, DEFAULT_CURVE_TOLERANCE,
+    };
+    use crate::polyhedra::generate_polyhedron;
+    use crate::stl::{to_ascii_stl, to_binary_stl};
+
+    fn default_font_bytes() -> Vec<u8> {
+        let defs = eframe::egui::FontDefinitions::default();
+        defs.font_data
+            .values()
+            .find(|d| ttf_parser::Face::parse(&d.font, 0).is_ok())
+            .expect("egui should include at least one valid TTF font")
+            .font
+            .to_vec()
+    }
+
+    #[test]
+    fn all_polyhedra_have_valid_faces() {
+        for dt in DiceType::ALL {
+            if dt == DiceType::D2 {
+                continue;
+            }
+            let cfg = DiceConfig::for_type(dt);
+            let faces = generate_polyhedron(&cfg);
+            let editable = faces.iter().filter(|f| f.label_index.is_some()).count();
+            assert_eq!(
+                editable,
+                dt.face_count(cfg.dx_sides),
+                "{dt:?} editable face count mismatch"
+            );
+            for f in &faces {
+                assert!((f.normal.length() - 1.0).abs() < 1e-4);
+                assert!(f.normal.dot(f.center) > 0.0, "Normal must point outward");
+                assert!(f.inradius > 0.3, "Inradius should be positive");
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_generation_and_stl_export_all_dice() {
+        let font = default_font_bytes();
+        for dt in DiceType::ALL {
+            for mode in [EngraveMode::Engrave, EngraveMode::Emboss] {
+                let mut cfg = DiceConfig::for_type(dt);
+                cfg.engrave_mode = mode;
+                let mesh = build_dice_mesh(&cfg, &font);
+                assert!(mesh.warnings.is_empty(), "{dt:?} {mode:?}: {:?}", mesh.warnings);
+                assert_eq!(mesh.faces.len(), dt.face_count(cfg.dx_sides));
+                assert!(mesh.triangle_count() > dt.face_count(cfg.dx_sides) * 4);
+
+                let bin = to_binary_stl(&mesh);
+                assert_eq!(bin.len(), 84 + mesh.triangle_count() * 50);
+
+                let ascii = to_ascii_stl(&mesh, dt.label());
+                assert!(ascii.starts_with(&format!("solid {}", dt.label())));
+                assert!(ascii.trim_end().ends_with(&format!("endsolid {}", dt.label())));
+            }
+        }
+    }
+
+    #[test]
+    fn dx_even_face_counts_from_6_to_100_work() {
+        let font = default_font_bytes();
+        for sides in [6, 10, 14, 24, 50, 100] {
+            let mut cfg = DiceConfig::for_type(DiceType::DX);
+            cfg.set_dx_sides(sides);
+            cfg.size_mm = 30.0;
+            cfg.height_mm = 26.0;
+            let mesh = build_dice_mesh(&cfg, &font);
+            assert!(mesh.warnings.is_empty(), "DX({sides}) warnings: {:?}", mesh.warnings);
+            assert_eq!(mesh.faces.len(), sides as usize, "DX({sides}) face count");
+            for f in &mesh.faces {
+                assert_eq!(f.vertices_3d.len(), 4, "DX({sides}) faces must be 4-sided kites");
+            }
+        }
+    }
+
+    #[test]
+    fn scalable_dimensions_work_for_non_regular_dice() {
+        let font = default_font_bytes();
+        for dt in [
+            DiceType::D10,
+            DiceType::CrystalD4,
+            DiceType::RhombicD12,
+            DiceType::DX,
+        ] {
+            let mut cfg = DiceConfig::for_type(dt);
+            cfg.size_mm = 16.0;
+            cfg.height_mm = 28.0;
+            cfg.crystal_tip_mm = 10.0;
+            let mesh = build_dice_mesh(&cfg, &font);
+            assert!(mesh.warnings.is_empty(), "{dt:?} scaled warnings: {:?}", mesh.warnings);
+            assert_eq!(mesh.faces.len(), dt.face_count(cfg.dx_sides));
+        }
+    }
+
+    #[test]
+    fn coin_d2_svg_outline_and_fillet_work() {
+        let font = default_font_bytes();
+        let mut cfg = DiceConfig::for_type(DiceType::D2);
+        cfg.coin_outline_svg = Some(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+                <polygon points="50,2 95,28 95,72 50,98 5,72 5,28" fill="black"/>
+            </svg>"#
+                .to_string(),
+        );
+        cfg.fillet_radius_mm = 0.6;
+        let mesh = build_dice_mesh(&cfg, &font);
+        assert!(mesh.warnings.is_empty(), "Coin warnings: {:?}", mesh.warnings);
+        assert_eq!(mesh.faces.len(), 2);
+        assert!(mesh.triangle_count() > 200);
+    }
+
+    #[test]
+    fn chamfer_and_fillet_polyhedra_work() {
+        let font = default_font_bytes();
+        for dt in [
+            DiceType::CrystalD4,
+            DiceType::D6,
+            DiceType::RhombicD12,
+            DiceType::D20,
+        ] {
+            let mut cfg = DiceConfig::for_type(dt);
+            cfg.chamfer_mm = 1.5;
+            cfg.fillet_radius_mm = 1.0;
+            cfg.fillet_segments = 4;
+            let mesh = build_dice_mesh(&cfg, &font);
+            assert!(mesh.warnings.is_empty(), "{dt:?} chamfer+fillet warnings: {:?}", mesh.warnings);
+            assert_eq!(mesh.faces.len(), dt.face_count(cfg.dx_sides));
+            assert!(mesh.triangle_count() > 500);
+        }
+    }
+
+    #[test]
+    fn curve_detail_slider_mapping_is_intuitive() {
+        assert!((DEFAULT_CURVE_TOLERANCE - 0.001).abs() < 1e-7);
+        assert!((curve_detail_from_tolerance(0.001) - 50.0).abs() < 1e-4);
+        assert!((tolerance_from_curve_detail(50.0) - 0.001).abs() < 1e-6);
+        // Higher detail => smaller tolerance (smoother curves)
+        assert!(tolerance_from_curve_detail(90.0) < tolerance_from_curve_detail(10.0));
+    }
+
+    #[test]
+    fn custom_svg_face_replacement_works() {
+        let font = default_font_bytes();
+        let mut cfg = DiceConfig::for_type(DiceType::D6);
+        cfg.faces[0].custom_svg = Some(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+                <polygon points="50,5 61,35 95,35 68,57 79,91 50,70 21,91 32,57 5,35 39,35" fill="black"/>
+            </svg>"#
+                .to_string(),
+        );
+        let mesh = build_dice_mesh(&cfg, &font);
+        assert!(mesh.warnings.is_empty(), "SVG warnings: {:?}", mesh.warnings);
+        assert!(mesh.triangle_count() > 60);
+    }
+}
