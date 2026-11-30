@@ -5,6 +5,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::export_zip::{build_dice_set_zip, ExportFormat};
+use crate::fonts::BUILTIN_FONTS;
 use crate::icon::draw_polyhedral_icon;
 use crate::mesh_gen::{build_dice_mesh, DiceMesh};
 use crate::model::{
@@ -76,17 +77,14 @@ pub struct DiceCraftApp {
 
 impl DiceCraftApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut fonts = Vec::new();
-        let defs = egui::FontDefinitions::default();
-        for (name, data) in defs.font_data {
-            if ttf_parser::Face::parse(&data.font, 0).is_ok() {
-                fonts.push(FontEntry {
-                    name,
-                    bytes: Arc::from(data.font.as_ref()),
-                });
-            }
-        }
-        fonts.sort_by(|a, b| a.name.cmp(&b.name));
+        let fonts: Vec<FontEntry> = BUILTIN_FONTS
+            .iter()
+            .filter(|f| ttf_parser::Face::parse(f.bytes, 0).is_ok())
+            .map(|f| FontEntry {
+                name: f.name.to_string(),
+                bytes: Arc::from(f.bytes),
+            })
+            .collect();
 
         let active_type = DiceType::D20;
         let mut configs = HashMap::new();
@@ -438,111 +436,128 @@ impl eframe::App for DiceCraftApp {
             self.rebuild_mesh();
         }
 
-        // Top toolbar
+        // Top toolbar: 2x polyhedral icon on left, 2 clean rows of controls, and "Open to Tips ☕" on farthest right
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                draw_polyhedral_icon(ui, 26.0);
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                draw_polyhedral_icon(ui, 52.0);
                 ui.separator();
 
-                for dt in DiceType::ALL {
-                    let selected = self.active_type == dt;
-                    let is_saved = self.saved_types.contains(&dt);
-                    let label = if is_saved {
-                        format!("{} •", dt.label())
-                    } else {
-                        dt.label().to_string()
-                    };
-                    let hover = if is_saved {
-                        format!("{} (saved edits retained)", dt.full_name())
-                    } else {
-                        dt.full_name().to_string()
-                    };
-                    let resp = ui.selectable_label(selected, label).on_hover_text(hover);
-                    if resp.clicked() && !selected {
-                        self.active_type = dt;
-                        let max_face = self.active_config().faces.len().saturating_sub(1);
-                        self.selected_face = self.selected_face.min(max_face);
-                        self.dirty = true;
-                        self.status_message = format!("Switched to {}", dt.full_name());
+                ui.vertical(|ui| {
+                    // Row 1: Dice types + Save/Reset Die
+                    ui.horizontal_wrapped(|ui| {
+                        for dt in DiceType::ALL {
+                            let selected = self.active_type == dt;
+                            let is_saved = self.saved_types.contains(&dt);
+                            let label = if is_saved {
+                                format!("{} •", dt.label())
+                            } else {
+                                dt.label().to_string()
+                            };
+                            let hover = if is_saved {
+                                format!("{} (saved edits retained)", dt.full_name())
+                            } else {
+                                dt.full_name().to_string()
+                            };
+                            let resp = ui.selectable_label(selected, label).on_hover_text(hover);
+                            if resp.clicked() && !selected {
+                                self.active_type = dt;
+                                let max_face = self.active_config().faces.len().saturating_sub(1);
+                                self.selected_face = self.selected_face.min(max_face);
+                                self.dirty = true;
+                                self.status_message = format!("Switched to {}", dt.full_name());
+                            }
+                        }
+
+                        ui.separator();
+                        if ui
+                            .button("Save Die")
+                            .on_hover_text(
+                                "Save this die configuration independently for batch export",
+                            )
+                            .clicked()
+                        {
+                            self.saved_types.insert(self.active_type);
+                            self.export_selected.insert(self.active_type, true);
+                            self.status_message = format!(
+                                "Saved {} configuration ({} dice saved in set).",
+                                self.active_type.full_name(),
+                                self.saved_types.len()
+                            );
+                        }
+                        if ui
+                            .button("Reset Die")
+                            .on_hover_text("Reset only the currently viewed die to defaults")
+                            .clicked()
+                        {
+                            let dt = self.active_type;
+                            self.configs.insert(dt, DiceConfig::for_type(dt));
+                            self.saved_types.remove(&dt);
+                            self.selected_face = 0;
+                            self.dirty = true;
+                            self.status_message = format!("Reset {} to defaults.", dt.full_name());
+                        }
+                    });
+
+                    // Row 2: Export, Presets, and View controls
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Export STL (ASCII)").clicked() {
+                            self.trigger_export_ascii_stl();
+                        }
+                        if ui.button("Export STEP").clicked() {
+                            self.trigger_export_step();
+                        }
+                        if ui
+                            .selectable_label(self.show_export_window, "Export Set (.zip)…")
+                            .on_hover_text(
+                                "Select multiple dice types and export all into a single .zip",
+                            )
+                            .clicked()
+                        {
+                            self.show_export_window = !self.show_export_window;
+                        }
+
+                        ui.separator();
+                        if ui.button("Save Preset").clicked() {
+                            self.trigger_save_preset();
+                        }
+                        if ui.button("Load Preset").clicked() {
+                            self.trigger_load_preset();
+                        }
+
+                        ui.separator();
+                        if ui.button("Reset View").clicked() {
+                            self.camera = OrbitCamera::default();
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ui.checkbox(&mut self.wireframe, "Wireframe");
+                    });
+                });
+
+                // Farthest right of the upper menu region
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip_btn = egui::Button::new(
+                        egui::RichText::new("Open to Tips ☕")
+                            .color(egui::Color32::BLACK)
+                            .strong()
+                            .size(14.0),
+                    )
+                    .fill(egui::Color32::from_rgb(0xFF, 0xDD, 0x00))
+                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::BLACK))
+                    .rounding(egui::Rounding::same(6.0))
+                    .min_size(egui::vec2(130.0, 32.0));
+                    if ui
+                        .add(tip_btn)
+                        .on_hover_text("Support DiceCraft on Buy Me a Coffee")
+                        .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(
+                            "https://www.buymeacoffee.com/NonchalantWombat",
+                        ));
                     }
-                }
-
-                ui.separator();
-                if ui
-                    .button("Save Die")
-                    .on_hover_text("Save this die configuration independently for batch export")
-                    .clicked()
-                {
-                    self.saved_types.insert(self.active_type);
-                    self.export_selected.insert(self.active_type, true);
-                    self.status_message = format!(
-                        "Saved {} configuration ({} dice saved in set).",
-                        self.active_type.full_name(),
-                        self.saved_types.len()
-                    );
-                }
-                if ui
-                    .button("Reset Die")
-                    .on_hover_text("Reset only the currently viewed die to defaults")
-                    .clicked()
-                {
-                    let dt = self.active_type;
-                    self.configs.insert(dt, DiceConfig::for_type(dt));
-                    self.saved_types.remove(&dt);
-                    self.selected_face = 0;
-                    self.dirty = true;
-                    self.status_message = format!("Reset {} to defaults.", dt.full_name());
-                }
-
-                ui.separator();
-                if ui.button("Export STL (ASCII)").clicked() {
-                    self.trigger_export_ascii_stl();
-                }
-                if ui.button("Export STEP").clicked() {
-                    self.trigger_export_step();
-                }
-                if ui
-                    .selectable_label(self.show_export_window, "Export Set (.zip)…")
-                    .on_hover_text("Select multiple dice types and export all into a single .zip")
-                    .clicked()
-                {
-                    self.show_export_window = !self.show_export_window;
-                }
-
-                ui.separator();
-                let tip_btn = egui::Button::new(
-                    egui::RichText::new("Tips Appreciated")
-                        .color(egui::Color32::BLACK)
-                        .strong(),
-                )
-                .fill(egui::Color32::from_rgb(0xFF, 0xDD, 0x00))
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::BLACK))
-                .rounding(egui::Rounding::same(5.0));
-                if ui
-                    .add(tip_btn)
-                    .on_hover_text("Support DiceCraft on Buy Me a Coffee")
-                    .clicked()
-                {
-                    ctx.open_url(egui::OpenUrl::new_tab(
-                        "https://www.buymeacoffee.com/NonchalantWombat",
-                    ));
-                }
-
-                ui.separator();
-                if ui.button("Save Preset").clicked() {
-                    self.trigger_save_preset();
-                }
-                if ui.button("Load Preset").clicked() {
-                    self.trigger_load_preset();
-                }
-
-                ui.separator();
-                if ui.button("Reset View").clicked() {
-                    self.camera = OrbitCamera::default();
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                ui.checkbox(&mut self.wireframe, "Wireframe");
+                });
             });
+            ui.add_space(2.0);
         });
 
         // Batch Export Dice Set (.zip) modal window
@@ -1032,44 +1047,126 @@ impl eframe::App for DiceCraftApp {
                 );
                 ui.separator();
 
-                let face_badges: Vec<String> = self
+                let face_items: Vec<(String, String, bool)> = self
                     .active_config()
                     .faces
                     .iter()
                     .enumerate()
                     .map(|(i, f)| {
-                        if f.custom_svg.is_some() {
-                            format!("#{} [SVG]", i + 1)
+                        let num = format!("#{}", i + 1);
+                        let is_svg = f.custom_svg.is_some();
+                        let val = if is_svg {
+                            "SVG".to_string()
+                        } else if f.text.is_empty() {
+                            "—".to_string()
                         } else {
-                            format!("#{}: {}", i + 1, f.text)
-                        }
+                            f.text.clone()
+                        };
+                        (num, val, is_svg)
                     })
                     .collect();
 
-                egui::ScrollArea::vertical()
-                    .id_salt("face_list_scroll")
-                    .max_height(190.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("face_selector_grid")
-                            .num_columns(4)
-                            .spacing([6.0, 6.0])
-                            .show(ui, |ui| {
-                                for (i, badge) in face_badges.iter().enumerate() {
-                                    let is_sel = self.selected_face == i;
-                                    if ui.selectable_label(is_sel, badge).clicked() {
-                                        self.selected_face = i;
-                                        if self.auto_focus_face {
-                                            if let Some(pf) = self.mesh.faces.get(i) {
-                                                self.camera.focus_normal(pf.normal);
+                let cols = 4usize;
+                let grid_frame = egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(20, 23, 30))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgb(72, 82, 102),
+                    ))
+                    .rounding(egui::Rounding::same(4.0))
+                    .inner_margin(egui::Margin::same(1.0));
+
+                grid_frame.show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("face_list_scroll")
+                        .max_height(210.0)
+                        .show(ui, |ui| {
+                            let avail_w = (ui.available_width() - 4.0).max(160.0);
+                            let cell_w = (avail_w / (cols as f32)).floor().max(44.0);
+                            let cell_h = 40.0_f32;
+                            let grid_line = egui::Stroke::new(
+                                1.0_f32,
+                                egui::Color32::from_rgb(58, 66, 84),
+                            );
+
+                            egui::Grid::new("face_selector_grid")
+                                .num_columns(cols)
+                                .spacing([0.0, 0.0])
+                                .show(ui, |ui| {
+                                    for (i, (num, val, is_svg)) in face_items.iter().enumerate() {
+                                        let is_sel = self.selected_face == i;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(cell_w, cell_h),
+                                            egui::Sense::click(),
+                                        );
+
+                                        let bg = if is_sel {
+                                            egui::Color32::from_rgb(44, 92, 148)
+                                        } else if resp.hovered() {
+                                            egui::Color32::from_rgb(38, 46, 62)
+                                        } else if (i / cols) % 2 == 0 {
+                                            egui::Color32::from_rgb(26, 30, 39)
+                                        } else {
+                                            egui::Color32::from_rgb(30, 35, 45)
+                                        };
+
+                                        let border = if is_sel {
+                                            egui::Stroke::new(
+                                                1.5_f32,
+                                                egui::Color32::from_rgb(115, 200, 255),
+                                            )
+                                        } else {
+                                            grid_line
+                                        };
+
+                                        let painter = ui.painter();
+                                        painter.rect(rect, 0.0, bg, border);
+
+                                        // Small muted face number at top-left
+                                        painter.text(
+                                            rect.left_top() + egui::vec2(4.0, 3.0),
+                                            egui::Align2::LEFT_TOP,
+                                            num,
+                                            egui::FontId::proportional(10.0),
+                                            if is_sel {
+                                                egui::Color32::from_rgb(190, 225, 255)
+                                            } else {
+                                                egui::Color32::from_rgb(130, 142, 165)
+                                            },
+                                        );
+
+                                        // Prominent face value / SVG badge centered below
+                                        let val_color = if *is_svg {
+                                            egui::Color32::from_rgb(245, 214, 112)
+                                        } else if is_sel {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(228, 234, 244)
+                                        };
+                                        painter.text(
+                                            rect.center() + egui::vec2(0.0, 5.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            val,
+                                            egui::FontId::proportional(14.0),
+                                            val_color,
+                                        );
+
+                                        if resp.clicked() {
+                                            self.selected_face = i;
+                                            if self.auto_focus_face {
+                                                if let Some(pf) = self.mesh.faces.get(i) {
+                                                    self.camera.focus_normal(pf.normal);
+                                                }
                                             }
                                         }
+
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
                                     }
-                                    if (i + 1) % 4 == 0 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                    });
+                                });
+                        });
+                });
 
                 ui.separator();
 

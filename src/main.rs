@@ -1,5 +1,6 @@
 mod app;
 mod export_zip;
+mod fonts;
 mod icon;
 mod mesh_gen;
 mod model;
@@ -86,13 +87,28 @@ mod tests {
     use crate::stl::to_ascii_stl;
 
     fn default_font_bytes() -> Vec<u8> {
-        let defs = eframe::egui::FontDefinitions::default();
-        defs.font_data
-            .values()
-            .find(|d| ttf_parser::Face::parse(&d.font, 0).is_ok())
-            .expect("egui should include at least one valid TTF font")
-            .font
-            .to_vec()
+        crate::fonts::BUILTIN_FONTS[0].bytes.to_vec()
+    }
+
+    #[test]
+    fn all_builtin_google_fonts_parse_and_have_digits() {
+        assert!(crate::fonts::BUILTIN_FONTS.len() >= 8);
+        for f in crate::fonts::BUILTIN_FONTS {
+            assert!(
+                !f.name.to_lowercase().contains("emoji"),
+                "Built-in fonts must not include emoji fonts: {}",
+                f.name
+            );
+            let face = ttf_parser::Face::parse(f.bytes, 0)
+                .unwrap_or_else(|e| panic!("Font '{}' failed to parse: {e:?}", f.name));
+            for ch in '0'..='9' {
+                assert!(
+                    face.glyph_index(ch).is_some(),
+                    "Font '{}' missing digit '{ch}'",
+                    f.name
+                );
+            }
+        }
     }
 
     #[test]
