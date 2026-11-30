@@ -555,6 +555,29 @@ impl eframe::App for DiceCraftApp {
                             "https://www.buymeacoffee.com/NonchalantWombat",
                         ));
                     }
+
+                    let gh_btn = egui::Button::new(
+                        egui::RichText::new("GitHub")
+                            .color(egui::Color32::WHITE)
+                            .strong()
+                            .size(14.0),
+                    )
+                    .fill(egui::Color32::from_rgb(0x24, 0x29, 0x2F))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgb(0x6E, 0x76, 0x81),
+                    ))
+                    .rounding(egui::Rounding::same(6.0))
+                    .min_size(egui::vec2(78.0, 32.0));
+                    if ui
+                        .add(gh_btn)
+                        .on_hover_text("View source & releases on GitHub (NonchalantWombat/dicecraft)")
+                        .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(
+                            "https://github.com/NonchalantWombat/dicecraft",
+                        ));
+                    }
                 });
             });
             ui.add_space(2.0);
