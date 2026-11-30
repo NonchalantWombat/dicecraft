@@ -2,6 +2,8 @@
 
 A lightweight, cross-platform **Rust** application for designing, customizing, and exporting 3D-printable polyhedral dice models. Runs natively on **Windows** and **Linux**, as well as **in-browser** via WebAssembly.
 
+![The DiceCraft UI with a D10 in view](assets/DiceCraft_Studio.png)
+
 ---
 
 ## Features
