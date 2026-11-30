@@ -181,6 +181,22 @@ impl EngraveMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GlyphFitMode {
+    #[default]
+    Standard,
+    MaximizeToFace,
+}
+
+impl GlyphFitMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            GlyphFitMode::Standard => "Standard",
+            GlyphFitMode::MaximizeToFace => "Maximize to Face",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FaceConfig {
     pub text: String,
@@ -247,6 +263,9 @@ pub struct DiceConfig {
     pub engrave_mode: EngraveMode,
     /// Global glyph scale as a fraction of each face's inscribed diameter (0.2 .. 1.3).
     pub glyph_scale: f32,
+    /// How glyphs are sized within each face (`Standard` vs `MaximizeToFace`).
+    #[serde(default)]
+    pub glyph_fit_mode: GlyphFitMode,
     /// Add an underline bar under "6" and "9".
     pub underline_6_9: bool,
     /// Curve flattening tolerance (smaller = smoother curves; default = 0.001).
@@ -330,6 +349,7 @@ impl DiceConfig {
             depth_mm: 0.75,
             engrave_mode: EngraveMode::Engrave,
             glyph_scale: 0.72,
+            glyph_fit_mode: GlyphFitMode::Standard,
             underline_6_9: true,
             curve_tolerance: DEFAULT_CURVE_TOLERANCE,
             body_color: [0.18, 0.34, 0.56],

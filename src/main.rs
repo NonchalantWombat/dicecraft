@@ -330,4 +330,30 @@ mod tests {
         assert!(mesh.warnings.is_empty(), "SVG warnings: {:?}", mesh.warnings);
         assert!(mesh.triangle_count() > 60);
     }
+
+    #[test]
+    fn maximize_to_face_and_equalize_font_scales_work() {
+        let font = default_font_bytes();
+
+        // 1. MaximizeToFace works cleanly on D20, D10, and D2 Coin without warnings
+        for dt in [DiceType::D20, DiceType::D10, DiceType::D2] {
+            let mut cfg = DiceConfig::for_type(dt);
+            cfg.glyph_fit_mode = crate::model::GlyphFitMode::MaximizeToFace;
+            let mesh = build_dice_mesh(&cfg, &font);
+            assert!(mesh.warnings.is_empty(), "{dt:?} MaximizeToFace warnings: {:?}", mesh.warnings);
+            assert!(mesh.triangle_count() > dt.face_count(cfg.dx_sides) * 4);
+        }
+
+        // 2. Equalize Font Sizes adjusts single-digit ("1") vs double-digit ("20") scales
+        //    so "1" gets a smaller face.scale than "20" (matching their true em-height!).
+        let mut d20 = DiceConfig::for_type(DiceType::D20);
+        crate::mesh_gen::equalize_face_font_scales(&mut d20, &font);
+        assert_eq!(d20.glyph_fit_mode, crate::model::GlyphFitMode::Standard);
+        let scale_20 = d20.faces[0].scale; // Face 0 is "20"
+        let scale_1 = d20.faces[1].scale;  // Face 1 is "1"
+        assert!(
+            scale_1 < scale_20,
+            "Expected single-digit '1' scale ({scale_1}) < double-digit '20' scale ({scale_20}) for equal font size"
+        );
+    }
 }

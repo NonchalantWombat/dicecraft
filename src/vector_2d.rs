@@ -7,18 +7,19 @@ use ttf_parser::{Face, OutlineBuilder};
 /// A 2D closed polygon contour (without repeating the first vertex at the end).
 pub type Contour = Vec<Vec2>;
 
-/// Extract flattened 2D contours from a text string using a TrueType/OpenType font.
-/// Coordinates are normalized so the combined glyph bounding box is centered at (0, 0)
-/// with max(width, height) = 1.0 (before per-face scaling).
-pub fn text_to_contours(
+/// Extract flattened 2D contours from a text string using a TrueType/OpenType font,
+/// returning both the normalized contours (centered at origin, max(w,h) = 1.0) and
+/// the original un-normalized `max(width, height)` extent in em-units (used to equalize
+/// typographic font sizes across single-digit and multi-digit faces).
+pub fn text_to_contours_with_extent(
     text: &str,
     font_bytes: &[u8],
     underline_6_9: bool,
     tolerance: f32,
-) -> Result<Vec<Contour>, String> {
+) -> Result<(Vec<Contour>, f32), String> {
     let text = text.trim();
     if text.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 1.0));
     }
 
     let face = Face::parse(font_bytes, 0).map_err(|e| format!("Font parse error: {e:?}"))?;
@@ -37,15 +38,11 @@ pub fn text_to_contours(
         };
 
         if let Some(prev) = prev_glyph {
-            if let Some(kern) = face
-                .tables()
-                .kern
-                .and_then(|k| {
-                    k.subtables
-                        .into_iter()
-                        .find_map(|st| st.glyphs_kerning(prev, gid))
-                })
-            {
+            if let Some(kern) = face.tables().kern.and_then(|k| {
+                k.subtables
+                    .into_iter()
+                    .find_map(|st| st.glyphs_kerning(prev, gid))
+            }) {
                 cursor_x += (kern as f32) * scale;
             }
         }
@@ -65,7 +62,7 @@ pub fn text_to_contours(
     }
 
     if raw_contours.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 1.0));
     }
 
     // Add a clean underline bar for "6" or "9" if requested.
@@ -86,7 +83,23 @@ pub fn text_to_contours(
         }
     }
 
-    Ok(normalize_contours(raw_contours))
+    let raw_extent = contours_bounds(&raw_contours)
+        .map(|(min, max)| (max.x - min.x).max(max.y - min.y).max(1e-4))
+        .unwrap_or(1.0);
+
+    Ok((normalize_contours(raw_contours), raw_extent))
+}
+
+/// Extract flattened 2D contours from a text string using a TrueType/OpenType font.
+/// Coordinates are normalized so the combined glyph bounding box is centered at (0, 0)
+/// with max(width, height) = 1.0 (before per-face scaling).
+pub fn text_to_contours(
+    text: &str,
+    font_bytes: &[u8],
+    underline_6_9: bool,
+    tolerance: f32,
+) -> Result<Vec<Contour>, String> {
+    text_to_contours_with_extent(text, font_bytes, underline_6_9, tolerance).map(|(c, _)| c)
 }
 
 /// Extract flattened 2D contours from an SVG document string.

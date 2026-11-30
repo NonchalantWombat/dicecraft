@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::export_zip::{build_dice_set_zip, ExportFormat};
 use crate::fonts::BUILTIN_FONTS;
 use crate::icon::draw_polyhedral_icon;
-use crate::mesh_gen::{build_dice_mesh, DiceMesh};
+use crate::mesh_gen::{build_dice_mesh, equalize_face_font_scales, DiceMesh};
 use crate::model::{
     curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType, EngraveMode,
-    DEFAULT_CURVE_TOLERANCE,
+    GlyphFitMode, DEFAULT_CURVE_TOLERANCE,
 };
 use crate::step::to_step;
 use crate::stl::to_ascii_stl;
@@ -681,6 +681,7 @@ impl eframe::App for DiceCraftApp {
                     let mut modified = false;
                     let mut load_coin_svg = false;
                     let mut load_font = false;
+                    let mut do_equalize_scales = false;
                     let active_type = self.active_type;
 
                     ui.heading("Die Dimensions");
@@ -915,14 +916,61 @@ impl eframe::App for DiceCraftApp {
                             modified = true;
                         }
 
-                        ui.add_space(4.0);
-                        ui.label("Global Glyph Scale");
-                        if ui
-                            .add(egui::Slider::new(&mut cfg.glyph_scale, 0.25..=1.25))
-                            .changed()
-                        {
-                            modified = true;
+                        ui.add_space(6.0);
+                        ui.label("Number Scaling Mode");
+                        ui.horizontal(|ui| {
+                            for fit in [GlyphFitMode::Standard, GlyphFitMode::MaximizeToFace] {
+                                let tip = match fit {
+                                    GlyphFitMode::Standard => {
+                                        "Scale numbers using Global Glyph Scale × per-face scale"
+                                    }
+                                    GlyphFitMode::MaximizeToFace => {
+                                        "Automatically maximize each face's text/SVG to fill its available face shape"
+                                    }
+                                };
+                                if ui
+                                    .selectable_value(&mut cfg.glyph_fit_mode, fit, fit.label())
+                                    .on_hover_text(tip)
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                        });
+
+                        if cfg.glyph_fit_mode == GlyphFitMode::Standard {
+                            ui.add_space(4.0);
+                            ui.label("Global Glyph Scale");
+                            if ui
+                                .add(egui::Slider::new(&mut cfg.glyph_scale, 0.25..=1.25))
+                                .changed()
+                            {
+                                modified = true;
+                            }
                         }
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Equalize Font Sizes")
+                                .on_hover_text(
+                                    "Adjusts each face's scale so all numbers have identical font size; you can tweak individual faces afterward",
+                                )
+                                .clicked()
+                            {
+                                do_equalize_scales = true;
+                            }
+                            if ui
+                                .button("Reset Scales")
+                                .on_hover_text("Reset every face's individual scale back to 1.0")
+                                .clicked()
+                            {
+                                for f in &mut cfg.faces {
+                                    f.scale = 1.0;
+                                }
+                                modified = true;
+                            }
+                        });
 
                         if ui
                             .checkbox(&mut cfg.underline_6_9, "Underline 6 and 9")
@@ -1023,6 +1071,15 @@ impl eframe::App for DiceCraftApp {
                         self.saved_types.insert(active_type);
                     }
 
+                    if do_equalize_scales {
+                        let font_bytes = self.font_bytes_for(active_type).to_vec();
+                        equalize_face_font_scales(self.active_config_mut(), &font_bytes);
+                        self.mark_active_modified();
+                        self.status_message = format!(
+                            "Equalized font sizes across all {} faces.",
+                            active_type.label()
+                        );
+                    }
                     if modified {
                         self.mark_active_modified();
                     }

@@ -6,13 +6,13 @@ use lyon_tessellation::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use crate::model::{DiceConfig, DiceType, EngraveMode, FaceConfig};
+use crate::model::{DiceConfig, DiceType, EngraveMode, FaceConfig, GlyphFitMode};
 use crate::polyhedra::{
     generate_polyhedron_solid, FilletCorner, FilletEdge, PolyhedronFace,
 };
 use crate::vector_2d::{
     clip_polygon_to_convex, normalize_winding_by_nesting, signed_area, svg_to_contours,
-    text_to_contours, Contour,
+    text_to_contours, text_to_contours_with_extent, Contour,
 };
 
 #[repr(C)]
@@ -368,7 +368,6 @@ pub(crate) fn extract_coin_face_glyph_contours(
         return Vec::new();
     }
 
-    let target_size = face.inradius * 2.0 * config.glyph_scale * face_cfg.scale;
     let rot_rad = face_cfg.rotation_deg.to_radians();
     let (sin_r, cos_r) = rot_rad.sin_cos();
     let offset = Vec2::new(
@@ -376,17 +375,27 @@ pub(crate) fn extract_coin_face_glyph_contours(
         face_cfg.offset_y * face.inradius,
     );
 
-    let mut transformed: Vec<Contour> = raw
+    let rotated: Vec<Contour> = raw
         .into_iter()
         .map(|c| {
             c.into_iter()
-                .map(|p| {
-                    let s = p * target_size;
-                    let r = Vec2::new(s.x * cos_r - s.y * sin_r, s.x * sin_r + s.y * cos_r);
-                    r + offset
-                })
+                .map(|p| Vec2::new(p.x * cos_r - p.y * sin_r, p.x * sin_r + p.y * cos_r))
                 .collect()
         })
+        .collect();
+
+    let target_size = match config.glyph_fit_mode {
+        GlyphFitMode::Standard => face.inradius * 2.0 * config.glyph_scale * face_cfg.scale,
+        GlyphFitMode::MaximizeToFace => {
+            let max_r = face.inradius * 0.90;
+            let fit = max_fit_scale_in_circle(&rotated, offset, max_r);
+            fit * face_cfg.scale
+        }
+    };
+
+    let mut transformed: Vec<Contour> = rotated
+        .into_iter()
+        .map(|c| c.into_iter().map(|p| p * target_size + offset).collect())
         .collect();
 
     normalize_winding_by_nesting(&mut transformed);
@@ -510,7 +519,6 @@ pub(crate) fn extract_face_glyph_contours(
         return Vec::new();
     }
 
-    let target_size = face.inradius * 2.0 * config.glyph_scale * face_cfg.scale;
     let rot_rad = face_cfg.rotation_deg.to_radians();
     let (sin_r, cos_r) = rot_rad.sin_cos();
     let offset = Vec2::new(
@@ -518,18 +526,33 @@ pub(crate) fn extract_face_glyph_contours(
         face_cfg.offset_y * face.inradius,
     );
 
+    let rotated: Vec<Contour> = raw
+        .into_iter()
+        .map(|c| {
+            c.into_iter()
+                .map(|p| Vec2::new(p.x * cos_r - p.y * sin_r, p.x * sin_r + p.y * cos_r))
+                .collect()
+        })
+        .collect();
+
     // Inset the convex face polygon slightly (94%) so engravings never pierce outer edges.
     let clip_poly: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.94).collect();
 
-    let mut transformed: Vec<Contour> = Vec::with_capacity(raw.len());
-    for contour in raw {
+    let target_size = match config.glyph_fit_mode {
+        GlyphFitMode::Standard => face.inradius * 2.0 * config.glyph_scale * face_cfg.scale,
+        GlyphFitMode::MaximizeToFace => {
+            // Leave a clean 14% border margin inside the actual face polygon shape.
+            let safe_poly: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.86).collect();
+            let fit = max_fit_scale_in_convex(&rotated, offset, &safe_poly);
+            fit * face_cfg.scale
+        }
+    };
+
+    let mut transformed: Vec<Contour> = Vec::with_capacity(rotated.len());
+    for contour in rotated {
         let pts: Vec<Vec2> = contour
             .into_iter()
-            .map(|p| {
-                let s = p * target_size;
-                let r = Vec2::new(s.x * cos_r - s.y * sin_r, s.x * sin_r + s.y * cos_r);
-                r + offset
-            })
+            .map(|p| p * target_size + offset)
             .collect();
 
         let clipped = clip_polygon_to_convex(&pts, &clip_poly);
@@ -540,6 +563,135 @@ pub(crate) fn extract_face_glyph_contours(
 
     normalize_winding_by_nesting(&mut transformed);
     transformed
+}
+
+/// Compute the exact maximum uniform scale `s` such that `s * p + offset` lies inside
+/// every edge of the CCW convex polygon `safe_poly` for all vertices `p` in `contours`.
+fn max_fit_scale_in_convex(contours: &[Contour], offset: Vec2, safe_poly: &[Vec2]) -> f32 {
+    let m = safe_poly.len();
+    if m < 3 {
+        return 1.0;
+    }
+    let mut s_max = f32::MAX;
+    for i in 0..m {
+        let a = safe_poly[i];
+        let b = safe_poly[(i + 1) % m];
+        let edge = b - a;
+        let len = edge.length();
+        if len < 1e-6 {
+            continue;
+        }
+        // For a CCW polygon, outward unit normal of edge a -> b is (edge.y, -edge.x) / len.
+        let n = Vec2::new(edge.y / len, -edge.x / len);
+        let d = n.dot(a); // Signed distance from origin to edge (> 0)
+        let clearance = d - n.dot(offset);
+        if clearance <= 1e-4 {
+            return 0.1;
+        }
+        for c in contours {
+            for &p in c {
+                let proj = n.dot(p);
+                if proj > 1e-5 {
+                    let s = clearance / proj;
+                    if s < s_max {
+                        s_max = s;
+                    }
+                }
+            }
+        }
+    }
+    if s_max.is_finite() && s_max > 0.05 {
+        s_max
+    } else {
+        1.0
+    }
+}
+
+/// Compute the maximum uniform scale `s` such that `|s * p + offset| <= radius`.
+fn max_fit_scale_in_circle(contours: &[Contour], offset: Vec2, radius: f32) -> f32 {
+    let avail = (radius - offset.length()).max(0.1);
+    let mut max_r = 0.0_f32;
+    for c in contours {
+        for &p in c {
+            max_r = max_r.max(p.length());
+        }
+    }
+    if max_r > 1e-5 {
+        avail / max_r
+    } else {
+        radius
+    }
+}
+
+/// Adjust every text face's individual `face.scale` so that all numbered faces render at
+/// the exact same typographic font size (canceling out single-digit vs. double-digit width
+/// differences and 6/9 underline height differences). Users can then tweak individual faces
+/// freely from this equalized baseline.
+pub fn equalize_face_font_scales(config: &mut DiceConfig, font_bytes: &[u8]) {
+    config.glyph_fit_mode = GlyphFitMode::Standard;
+
+    // Collect each editable face's inradius so even dice with varying face sizes equalize cleanly.
+    let face_inradii: Vec<f32> = if config.dice_type == DiceType::D2 {
+        vec![config.size_mm * 0.44; config.faces.len()]
+    } else {
+        let solid = generate_polyhedron_solid(config);
+        let mut radii = vec![1.0_f32; config.faces.len()];
+        for f in &solid.faces {
+            if let Some(idx) = f.label_index {
+                if idx < radii.len() {
+                    radii[idx] = f.inradius.max(0.1);
+                }
+            }
+        }
+        radii
+    };
+
+    let min_inradius = face_inradii
+        .iter()
+        .copied()
+        .reduce(f32::min)
+        .unwrap_or(1.0)
+        .max(0.1);
+
+    // Measure raw em-space extent for every text face (skipping custom SVG faces).
+    let mut ratios: Vec<Option<f32>> = Vec::with_capacity(config.faces.len());
+    let mut max_ratio: f32 = 0.0;
+
+    for (i, face_cfg) in config.faces.iter().enumerate() {
+        if face_cfg.custom_svg.is_some() || face_cfg.text.trim().is_empty() {
+            ratios.push(None);
+            continue;
+        }
+        if let Ok((contours, raw_extent)) = text_to_contours_with_extent(
+            &face_cfg.text,
+            font_bytes,
+            config.underline_6_9,
+            config.curve_tolerance,
+        ) {
+            if !contours.is_empty() && raw_extent > 1e-4 {
+                let inradius_factor = face_inradii.get(i).copied().unwrap_or(min_inradius) / min_inradius;
+                let ratio = raw_extent / inradius_factor.max(0.1);
+                if ratio > max_ratio {
+                    max_ratio = ratio;
+                }
+                ratios.push(Some(ratio));
+                continue;
+            }
+        }
+        ratios.push(None);
+    }
+
+    if max_ratio <= 1e-4 {
+        return;
+    }
+
+    for (i, maybe_ratio) in ratios.into_iter().enumerate() {
+        if let Some(ratio) = maybe_ratio {
+            if let Some(face_cfg) = config.faces.get_mut(i) {
+                face_cfg.scale = (ratio / max_ratio).clamp(0.2, 2.0);
+            }
+        }
+    }
 }
 
 fn emit_triangulated_contours(
