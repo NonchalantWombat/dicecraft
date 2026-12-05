@@ -508,6 +508,7 @@ mod tests {
             let mut half_edges: HashMap<((i64, i64, i64), (i64, i64, i64)), usize> =
                 HashMap::new();
             let mut support_tris = 0usize;
+            let mut vent_ceiling_tris = 0usize;
 
             let q = |p: [f32; 3]| -> (i64, i64, i64) {
                 (
@@ -525,6 +526,12 @@ mod tests {
                     continue;
                 }
                 support_tris += 1;
+                if v0.normal[2] < -0.9
+                    && v0.position[2] > 1.55
+                    && v0.position[2] < 1.65
+                {
+                    vent_ceiling_tris += 1;
+                }
                 let pts = [q(v0.position), q(v1.position), q(v2.position)];
                 for e in 0..3 {
                     let a = pts[e];
@@ -535,6 +542,22 @@ mod tests {
             }
 
             assert!(support_tris > 0, "{label}: expected support triangles");
+            if matches!(
+                cfg.dice_type,
+                DiceType::D4
+                    | DiceType::CrystalD4
+                    | DiceType::D6
+                    | DiceType::D8
+                    | DiceType::D12
+                    | DiceType::RhombicD12
+                    | DiceType::D20
+            ) && cfg.chamfer_mm == 0.0
+            {
+                assert!(
+                    vent_ceiling_tris > 0,
+                    "{label}: expected base drainage vent archways at z≈1.60 mm"
+                );
+            }
             for (&(a, b), &count) in &half_edges {
                 assert_eq!(
                     count, 1,

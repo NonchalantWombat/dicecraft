@@ -24,6 +24,10 @@ pub struct SupportParams {
     pub base_flange_height_mm: f32,
     /// Width of the flared adhesion foot on the build plate.
     pub base_flange_width_mm: f32,
+    /// Height of the base drainage vent archway from the build plate (prevents resin cup suction).
+    pub vent_height_mm: f32,
+    /// Minimum horizontal span between mitered flange corners required to cut a vent notch.
+    pub min_vent_span_mm: f32,
 }
 
 impl Default for SupportParams {
@@ -36,6 +40,8 @@ impl Default for SupportParams {
             penetration_mm: 0.20,
             base_flange_height_mm: 0.60,
             base_flange_width_mm: 1.40,
+            vent_height_mm: 1.60,
+            min_vent_span_mm: 1.20,
         }
     }
 }
@@ -242,13 +248,13 @@ struct IncidentEdge {
 
 #[derive(Clone)]
 struct NodeCorners {
-    /// For each sorted incident edge `j`, `[left_pt_tier0..3]`.
-    left_pts: Vec<[Vec3; 4]>,
-    /// For each sorted incident edge `j`, `[right_pt_tier0..3]`.
-    right_pts: Vec<[Vec3; 4]>,
+    /// For each sorted incident edge `j`, `[left_pt_tier0..4]`.
+    left_pts: Vec<[Vec3; 5]>,
+    /// For each sorted incident edge `j`, `[right_pt_tier0..4]`.
+    right_pts: Vec<[Vec3; 5]>,
     /// Whether sector `j` (from `e_j` CCW to `e_{j+1}`) uses a 2-point bevel instead of a single miter.
     sector_has_bevel: Vec<bool>,
-    ///Lookup `(neighbor_id) -> sorted incident index j`.
+    /// Lookup `(neighbor_id) -> sorted incident index j`.
     edge_lookup: HashMap<usize, usize>,
 }
 
@@ -261,13 +267,14 @@ fn quantize_node(p: Vec3) -> (i64, i64, i64) {
     )
 }
 
-fn tier_ys(v: Vec3, y_plate: f32, params: &SupportParams) -> [f32; 4] {
+fn tier_ys(v: Vec3, y_plate: f32, params: &SupportParams) -> [f32; 5] {
     let y_top = v.y + params.penetration_mm;
     let y_flange_top = y_plate + params.base_flange_height_mm;
+    let y_vent = y_plate + params.vent_height_mm;
     let y_shoulder = (v.y - params.taper_height_mm)
-        .max(y_flange_top + 0.05)
+        .max(y_vent + 0.30)
         .min(y_top - 0.05);
-    [y_top, y_shoulder, y_flange_top, y_plate]
+    [y_top, y_shoulder, y_vent, y_flange_top, y_plate]
 }
 
 fn emit_mitered_fin_network(
@@ -350,9 +357,10 @@ fn emit_mitered_fin_network(
         });
     }
 
-    // 3. Compute exact 4-tier mitered/beveled corners around every node.
+    // 3. Compute exact 5-tier mitered/beveled corners around every node.
     let half_widths = [
         params.tip_thickness_mm * 0.5,
+        params.body_thickness_mm * 0.5,
         params.body_thickness_mm * 0.5,
         params.body_thickness_mm * 0.5,
         params.base_flange_width_mm * 0.5,
@@ -363,8 +371,8 @@ fn emit_mitered_fin_network(
         let v = nodes[nid];
         let ys = tier_ys(v, y_plate, params);
         let k = list.len();
-        let mut left_pts = vec![[Vec3::ZERO; 4]; k];
-        let mut right_pts = vec![[Vec3::ZERO; 4]; k];
+        let mut left_pts = vec![[Vec3::ZERO; 5]; k];
+        let mut right_pts = vec![[Vec3::ZERO; 5]; k];
         let mut sector_has_bevel = vec![false; k];
         let mut edge_lookup = HashMap::with_capacity(k);
         for (j, ie) in list.iter().enumerate() {
@@ -375,7 +383,7 @@ fn emit_mitered_fin_network(
             let d = list[0].dir_xz;
             let l_n = Vec3::new(d.z, 0.0, -d.x); // Y x d
             let r_n = -l_n;
-            for t in 0..4 {
+            for t in 0..5 {
                 left_pts[0][t] = Vec3::new(v.x, ys[t], v.z) + l_n * half_widths[t];
                 right_pts[0][t] = Vec3::new(v.x, ys[t], v.z) + r_n * half_widths[t];
             }
@@ -395,7 +403,7 @@ fn emit_mitered_fin_network(
 
                 if delta > 1.35 * PI {
                     sector_has_bevel[j] = true;
-                    for t in 0..4 {
+                    for t in 0..5 {
                         left_pts[j][t] = Vec3::new(v.x, ys[t], v.z) + u_n * half_widths[t];
                         right_pts[j_next][t] = Vec3::new(v.x, ys[t], v.z) + w_n * half_widths[t];
                     }
@@ -407,7 +415,7 @@ fn emit_mitered_fin_network(
                         (ej.dir_xz + en.dir_xz).normalize_or_zero() * 2.5
                     };
 
-                    for t in 0..4 {
+                    for t in 0..5 {
                         let hw = half_widths[t];
                         let mut rel = unit_miter * hw;
                         let max_len = 2.5 * hw;
@@ -447,27 +455,7 @@ fn emit_mitered_fin_network(
 
     // 4. Emit deterministic, outward-wound 2-manifold geometry.
 
-    // 4a. Left wall strips for every directed half-edge (u -> v), covering both sides of every edge.
-    for (u, list) in adj.iter().enumerate() {
-        for (ju, ie) in list.iter().enumerate() {
-            let v = ie.to;
-            let jv = node_corners[v].edge_lookup[&u];
-            let u_l = &node_corners[u].left_pts[ju];
-            let v_r = &node_corners[v].right_pts[jv];
-            for t in 0..3 {
-                emit_support_quad_exact(
-                    u_l[t],
-                    v_r[t],
-                    v_r[t + 1],
-                    u_l[t + 1],
-                    vertices,
-                    indices,
-                );
-            }
-        }
-    }
-
-    // 4b. Top ridge (Tier 0, +Y) & Bottom flange (Tier 3, -Y) once per undirected edge.
+    // 4a & 4b. Emit walls, top ridge, bottom flange, and base drainage vent notches per undirected edge.
     for &(u, v) in &edges {
         let ju = node_corners[u].edge_lookup[&v];
         let jv = node_corners[v].edge_lookup[&u];
@@ -477,8 +465,99 @@ fn emit_mitered_fin_network(
         let v_l = node_corners[v].left_pts[jv];
         let v_r = node_corners[v].right_pts[jv];
 
+        // Top ridge (Tier 0, +Y) is always continuous along the die edge.
         emit_support_quad_exact(u_l[0], u_r[0], v_l[0], v_r[0], vertices, indices);
-        emit_support_quad_exact(u_r[3], u_l[3], v_r[3], v_l[3], vertices, indices);
+
+        let span_l = (v_r[4] - u_l[4]).length();
+        let span_r = (v_l[4] - u_r[4]).length();
+        let min_span = span_l.min(span_r);
+
+        if min_span < params.min_vent_span_mm {
+            // Short segment: emit full solid walls (t = 0..4) and unbroken bottom flange (Tier 4).
+            for t in 0..4 {
+                emit_support_quad_exact(
+                    u_l[t],
+                    v_r[t],
+                    v_r[t + 1],
+                    u_l[t + 1],
+                    vertices,
+                    indices,
+                );
+                emit_support_quad_exact(
+                    v_l[t],
+                    u_r[t],
+                    u_r[t + 1],
+                    v_l[t + 1],
+                    vertices,
+                    indices,
+                );
+            }
+            emit_support_quad_exact(u_r[4], u_l[4], v_r[4], v_l[4], vertices, indices);
+        } else {
+            // Cut a watertight drainage archway through Tiers 2..4 to prevent resin cup suction.
+            let vent_w = (0.38 * min_span).clamp(0.45, 1.80);
+            let half_f = (0.5 * vent_w / min_span).min(0.28);
+            let sa = 0.5 - half_f;
+            let sb = 0.5 + half_f;
+
+            // Taper walls (t = 0: Tier 0 -> Tier 1)
+            emit_support_quad_exact(u_l[0], v_r[0], v_r[1], u_l[1], vertices, indices);
+            emit_support_quad_exact(v_l[0], u_r[0], u_r[1], v_l[1], vertices, indices);
+
+            // Notch boundary points at Tiers 2, 3, 4 (indices 0, 1, 2 correspond to tiers 2, 3, 4)
+            let a_l = [
+                u_l[2].lerp(v_r[2], sa),
+                u_l[3].lerp(v_r[3], sa),
+                u_l[4].lerp(v_r[4], sa),
+            ];
+            let b_l = [
+                u_l[2].lerp(v_r[2], sb),
+                u_l[3].lerp(v_r[3], sb),
+                u_l[4].lerp(v_r[4], sb),
+            ];
+            let a_r = [
+                u_r[2].lerp(v_l[2], sa),
+                u_r[3].lerp(v_l[3], sa),
+                u_r[4].lerp(v_l[4], sa),
+            ];
+            let b_r = [
+                u_r[2].lerp(v_l[2], sb),
+                u_r[3].lerp(v_l[3], sb),
+                u_r[4].lerp(v_l[4], sb),
+            ];
+
+            // Upper body walls (Tier 1 -> Tier 2) with zero T-junctions
+            emit_support_tri_exact(u_l[1], v_r[1], b_l[0], vertices, indices);
+            emit_support_tri_exact(u_l[1], b_l[0], a_l[0], vertices, indices);
+            emit_support_tri_exact(u_l[1], a_l[0], u_l[2], vertices, indices);
+            emit_support_tri_exact(v_r[1], v_r[2], b_l[0], vertices, indices);
+
+            emit_support_tri_exact(v_l[1], u_r[1], a_r[0], vertices, indices);
+            emit_support_tri_exact(v_l[1], a_r[0], b_r[0], vertices, indices);
+            emit_support_tri_exact(v_l[1], b_r[0], v_l[2], vertices, indices);
+            emit_support_tri_exact(u_r[1], u_r[2], a_r[0], vertices, indices);
+
+            // Lower body (Tier 2 -> Tier 3) & Flange walls (Tier 3 -> Tier 4) for both pillars
+            for k in 0..2 {
+                let t = k + 2;
+                // Left pillar [0..sa]
+                emit_support_quad_exact(u_l[t], a_l[k], a_l[k + 1], u_l[t + 1], vertices, indices);
+                emit_support_quad_exact(a_r[k], u_r[t], u_r[t + 1], a_r[k + 1], vertices, indices);
+                // Right pillar [sb..1]
+                emit_support_quad_exact(b_l[k], v_r[t], v_r[t + 1], b_l[k + 1], vertices, indices);
+                emit_support_quad_exact(v_l[t], b_r[k], b_r[k + 1], v_l[t + 1], vertices, indices);
+                // Inner notch vertical jambs
+                emit_support_quad_exact(a_l[k], a_r[k], a_r[k + 1], a_l[k + 1], vertices, indices);
+                emit_support_quad_exact(b_r[k], b_l[k], b_l[k + 1], b_r[k + 1], vertices, indices);
+            }
+
+            // Bottom flange quads for left and right pillars (Tier 4, -Y)
+            emit_support_quad_exact(u_r[4], u_l[4], a_l[2], a_r[2], vertices, indices);
+            emit_support_quad_exact(b_r[2], b_l[2], v_r[4], v_l[4], vertices, indices);
+
+            // Vent archway ceiling (Tier 2, -Y downward)
+            emit_support_quad_exact(a_r[0], a_l[0], b_l[0], b_r[0], vertices, indices);
+        }
     }
 
     // 4c. End-caps, reflex bevel walls, and junction hub caps per node.
@@ -493,7 +572,7 @@ fn emit_mitered_fin_network(
             // Free fin tip end-cap
             let l = nc.left_pts[0];
             let r = nc.right_pts[0];
-            for t in 0..3 {
+            for t in 0..4 {
                 emit_support_quad_exact(r[t], l[t], l[t + 1], r[t + 1], vertices, indices);
             }
             continue;
@@ -505,23 +584,23 @@ fn emit_mitered_fin_network(
                 let j_next = (j + 1) % k;
                 let ba = nc.left_pts[j];
                 let bb = nc.right_pts[j_next];
-                for t in 0..3 {
+                for t in 0..4 {
                     emit_support_quad_exact(bb[t], ba[t], ba[t + 1], bb[t + 1], vertices, indices);
                 }
             }
         }
 
-        // Build CCW perimeter rings for Tier 0 (Top) and Tier 3 (Bottom).
+        // Build CCW perimeter rings for Tier 0 (Top) and Tier 4 (Bottom).
         // When k == 2 and neither sector has a bevel, ring.len() == 2 and top/bottom edges
         // already meet directly along the shared crease.
         let mut top_ring: Vec<Vec3> = Vec::with_capacity(k * 2);
         let mut bot_ring: Vec<Vec3> = Vec::with_capacity(k * 2);
         for j in 0..k {
             top_ring.push(nc.right_pts[j][0]);
-            bot_ring.push(nc.right_pts[j][3]);
+            bot_ring.push(nc.right_pts[j][4]);
             if nc.sector_has_bevel[j] {
                 top_ring.push(nc.left_pts[j][0]);
-                bot_ring.push(nc.left_pts[j][3]);
+                bot_ring.push(nc.left_pts[j][4]);
             }
         }
 
@@ -532,7 +611,7 @@ fn emit_mitered_fin_network(
         } else if m >= 4 {
             let ys = tier_ys(nodes[nid], y_plate, params);
             let c_top = Vec3::new(nodes[nid].x, ys[0], nodes[nid].z);
-            let c_bot = Vec3::new(nodes[nid].x, ys[3], nodes[nid].z);
+            let c_bot = Vec3::new(nodes[nid].x, ys[4], nodes[nid].z);
             for i in 0..m {
                 let inx = (i + 1) % m;
                 emit_support_tri_exact(c_top, top_ring[i], top_ring[inx], vertices, indices);
