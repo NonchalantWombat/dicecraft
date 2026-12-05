@@ -146,14 +146,11 @@ pub struct PolyhedronSolid {
     pub fillet_corners: Vec<FilletCorner>,
 }
 
-/// Build a complete convex polyhedron solid (supports chamfering, filleting, DX, and custom dimensions).
-/// Note: `DiceType::D2` (Coin) is handled directly in `mesh_gen.rs` as an extruded 2D shape.
-pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
+fn build_chamfered_planes(config: &DiceConfig) -> Vec<HalfSpacePlane> {
     let mut planes = base_planes(config);
     let chamfer_mm = config.chamfer_mm;
-    let fillet_radius_mm = config.fillet_radius_mm;
 
-    // 1. Optional Vertex Chamfering: chop each unique vertex evenly toward the centroid.
+    // Optional Vertex Chamfering: chop each unique vertex evenly toward the centroid.
     if chamfer_mm > 1e-4 {
         let base_faces = build_faces_from_planes(&planes);
         let unique_verts = collect_unique_vertices(&base_faces);
@@ -176,6 +173,15 @@ pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
             }
         }
     }
+
+    planes
+}
+
+/// Build a complete convex polyhedron solid (supports chamfering, filleting, DX, and custom dimensions).
+/// Note: `DiceType::D2` (Coin) is handled directly in `mesh_gen.rs` as an extruded 2D shape.
+pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
+    let planes = build_chamfered_planes(config);
+    let fillet_radius_mm = config.fillet_radius_mm;
 
     // 2. Optional Edge Filleting via Minkowski sum: P_core ⊕ B(0, r).
     let min_dist = planes
@@ -235,6 +241,34 @@ pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
 #[cfg(test)]
 pub fn generate_polyhedron(config: &DiceConfig) -> Vec<PolyhedronFace> {
     generate_polyhedron_solid(config).faces
+}
+
+/// Extract all undirected outer edges `(a, b, normal_a, normal_b)` for a polyhedral die,
+/// accounting for chamfering and optional edge fillet ridge offset.
+pub(crate) fn extract_base_edges(config: &DiceConfig) -> Vec<(Vec3, Vec3, Vec3, Vec3)> {
+    let solid = generate_polyhedron_solid(config);
+    if solid.fillet_radius > 1e-4 && !solid.fillet_edges.is_empty() {
+        let r = solid.fillet_radius;
+        return solid
+            .fillet_edges
+            .into_iter()
+            .map(|e| {
+                let ridge_dir = (e.normal_a + e.normal_b).normalize_or_zero();
+                (
+                    e.a + ridge_dir * r,
+                    e.b + ridge_dir * r,
+                    e.normal_a,
+                    e.normal_b,
+                )
+            })
+            .collect();
+    }
+
+    let (edges, _) = extract_fillet_topology(&solid.faces);
+    edges
+        .into_iter()
+        .map(|e| (e.a, e.b, e.normal_a, e.normal_b))
+        .collect()
 }
 
 fn base_planes(config: &DiceConfig) -> Vec<HalfSpacePlane> {

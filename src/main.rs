@@ -7,6 +7,7 @@ mod model;
 mod polyhedra;
 mod step;
 mod stl;
+mod supports;
 mod vector_2d;
 mod viewport;
 
@@ -212,7 +213,7 @@ mod tests {
             (&dx, font.as_slice()),
         ];
 
-        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, false)
+        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, false, false)
             .expect("ZIP export should succeed");
         let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
             .expect("Output should be a valid ZIP archive");
@@ -255,7 +256,7 @@ mod tests {
             (&dx, font.as_slice()),
         ];
 
-        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, true)
+        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, true, false)
             .expect("ZIP export with blanks should succeed");
         let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
             .expect("Output should be a valid ZIP archive");
@@ -413,5 +414,66 @@ mod tests {
             scale_1 < scale_20,
             "Expected single-digit '1' scale ({scale_1}) < double-digit '20' scale ({scale_20}) for equal font size"
         );
+    }
+
+    #[test]
+    fn resin_fin_supports_generate_cleanly_for_all_dice() {
+        let font = default_font_bytes();
+
+        for dt in DiceType::ALL {
+            let cfg = DiceConfig::for_type(dt);
+            let base = build_dice_mesh(&cfg, &font);
+            let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+            assert!(
+                supported.warnings.is_empty(),
+                "{dt:?} support warnings: {:?}",
+                supported.warnings
+            );
+            assert!(
+                supported.triangle_count() > base.triangle_count() + 10,
+                "{dt:?} should include fin support triangles (base={}, supported={})",
+                base.triangle_count(),
+                supported.triangle_count()
+            );
+
+            // Build plate must sit flush at z = 0.0, while die vertices hover ~4.0 mm above z = 0.
+            let mut min_z_all = f32::MAX;
+            let mut min_z_die = f32::MAX;
+            for v in &supported.vertices {
+                min_z_all = min_z_all.min(v.position[2]);
+                if v.is_ink < 1.5 {
+                    min_z_die = min_z_die.min(v.position[2]);
+                }
+            }
+            assert!(
+                min_z_all.abs() < 1e-3,
+                "{dt:?} supported STL base should rest at z=0.0, got {min_z_all}"
+            );
+            assert!(
+                (min_z_die - 4.0).abs() < 0.05,
+                "{dt:?} die lowest vertex should lift ~4.0 mm off build plate, got {min_z_die}"
+            );
+        }
+
+        // Verify ZIP export with both `bundle_blanks` and `stl_with_supports` enabled
+        let d6 = DiceConfig::for_type(DiceType::D6);
+        let d20 = DiceConfig::for_type(DiceType::D20);
+        let items: Vec<(&DiceConfig, &[u8])> = vec![(&d6, font.as_slice()), (&d20, font.as_slice())];
+        let zip_bytes =
+            build_dice_set_zip(&items, ExportFormat::StlAscii, true, true)
+                .expect("ZIP export with supports and blanks should succeed");
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        assert_eq!(archive.len(), 4);
+        for expected in [
+            "dicecraft_d6_supported.stl",
+            "dicecraft_d6_blank_supported.stl",
+            "dicecraft_d20_supported.stl",
+            "dicecraft_d20_blank_supported.stl",
+        ] {
+            assert!(
+                archive.by_name(expected).is_ok(),
+                "Expected {expected} inside supported ZIP"
+            );
+        }
     }
 }

@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::step::to_step;
 use crate::stl::to_ascii_stl;
+use crate::supports::build_supported_dice_mesh;
 use crate::viewport::{DiceGlRenderer, OrbitCamera};
 
 #[derive(Clone)]
@@ -59,12 +60,14 @@ pub struct DiceCraftApp {
     export_selected: HashMap<DiceType, bool>,
     export_format: ExportFormat,
     export_bundle_blanks: bool,
+    export_stl_with_supports: bool,
     show_export_window: bool,
 
     fonts: Vec<FontEntry>,
     selected_face: usize,
     camera: OrbitCamera,
     wireframe: bool,
+    view_supports: bool,
     auto_focus_face: bool,
 
     mesh: Arc<DiceMesh>,
@@ -114,11 +117,13 @@ impl DiceCraftApp {
             export_selected,
             export_format: ExportFormat::StlAscii,
             export_bundle_blanks: false,
+            export_stl_with_supports: false,
             show_export_window: false,
             fonts,
             selected_face: 0,
             camera: OrbitCamera::default(),
             wireframe: false,
+            view_supports: false,
             auto_focus_face: false,
             mesh: Arc::new(mesh),
             mesh_generation: 1,
@@ -162,7 +167,11 @@ impl DiceCraftApp {
     fn rebuild_mesh(&mut self) {
         let font_bytes = self.font_bytes_for(self.active_type).to_vec();
         let cfg = self.active_config().clone();
-        let mesh = build_dice_mesh(&cfg, &font_bytes);
+        let mesh = if self.view_supports {
+            build_supported_dice_mesh(&cfg, &font_bytes, false)
+        } else {
+            build_dice_mesh(&cfg, &font_bytes)
+        };
         if let Some(w) = mesh.warnings.first() {
             self.status_message = format!("Warning: {w}");
         }
@@ -337,10 +346,19 @@ impl DiceCraftApp {
     }
 
     fn trigger_export_ascii_stl(&self) {
-        let mesh = self.mesh.clone();
+        let cfg = self.active_config();
+        let font_bytes = self.font_bytes_for(self.active_type);
         let stem = self.active_file_stem();
-        let default_name = format!("{stem}.stl");
-        let bytes = to_ascii_stl(&mesh, &stem).into_bytes();
+        let (mesh, file_stem) = if self.view_supports {
+            (
+                build_supported_dice_mesh(cfg, font_bytes, true),
+                format!("{stem}_supported"),
+            )
+        } else {
+            (self.mesh.as_ref().clone(), stem)
+        };
+        let default_name = format!("{file_stem}.stl");
+        let bytes = to_ascii_stl(&mesh, &file_stem).into_bytes();
         let inbox = self.async_inbox.clone();
         spawn_file_save(&default_name, &["stl"], bytes, move |msg| {
             inbox.lock().unwrap().push(AsyncEvent::Status(msg));
@@ -375,7 +393,12 @@ impl DiceCraftApp {
             .map(|&dt| (&self.configs[&dt], self.font_bytes_for(dt)))
             .collect();
 
-        match build_dice_set_zip(&items, self.export_format, self.export_bundle_blanks) {
+        match build_dice_set_zip(
+            &items,
+            self.export_format,
+            self.export_bundle_blanks,
+            self.export_stl_with_supports,
+        ) {
             Ok(zip_bytes) => {
                 let count = selected_types.len();
                 let fmt = self.export_format.label();
@@ -384,10 +407,15 @@ impl DiceCraftApp {
                 } else {
                     ""
                 };
+                let sup_note = if self.export_stl_with_supports {
+                    " + supports"
+                } else {
+                    ""
+                };
                 let inbox = self.async_inbox.clone();
                 spawn_file_save("dicecraft_set.zip", &["zip"], zip_bytes, move |msg| {
                     inbox.lock().unwrap().push(AsyncEvent::Status(format!(
-                        "{msg} ({count} dice{blanks_note}, {fmt})"
+                        "{msg} ({count} dice{blanks_note}{sup_note}, {fmt})"
                     )));
                 });
             }
@@ -535,6 +563,15 @@ impl eframe::App for DiceCraftApp {
                         if ui.button("Reset View").clicked() {
                             self.camera = OrbitCamera::default();
                         }
+                        if ui
+                            .checkbox(&mut self.view_supports, "View Supports (⚠️ EXPERIMENTAL)")
+                            .on_hover_text(
+                                "EXPERIMENTAL: Preview resin 3D-printing fin supports (vertex-down orientation)",
+                            )
+                            .changed()
+                        {
+                            self.dirty = true;
+                        }
                         #[cfg(not(target_arch = "wasm32"))]
                         ui.checkbox(&mut self.wireframe, "Wireframe");
                     });
@@ -665,6 +702,13 @@ impl eframe::App for DiceCraftApp {
                         .on_hover_text(
                             "Also export an unnumbered blank version of each selected die with identical shape and dimensions",
                         );
+                    ui.checkbox(
+                        &mut self.export_stl_with_supports,
+                        "Export STL with supports (⚠️ EXPERIMENTAL)",
+                    )
+                    .on_hover_text(
+                        "EXPERIMENTAL: Orient each STL vertex-down on Z=0 with pre-generated resin fin supports",
+                    );
 
                     ui.add_space(8.0);
                     let selected_count = DiceType::ALL

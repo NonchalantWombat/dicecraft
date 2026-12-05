@@ -111,6 +111,9 @@ void main() {{
     vec3 V = normalize(u_camera_pos - v_world_pos);
 
     vec3 base = mix(u_body_color, u_ink_color, clamp(v_is_ink, 0.0, 1.0));
+    if (v_is_ink > 1.5) {{
+        base = vec3(0.76, 0.80, 0.86);
+    }}
 
     // Subtle highlight on the selected face body so editing feedback is immediate.
     if (u_selected_face >= 0.0 && abs(v_face_index - u_selected_face) < 0.25 && v_is_ink < 0.5) {{
@@ -127,7 +130,7 @@ void main() {{
     float diff3 = max(dot(N, L3), 0.0) * 0.18;
 
     vec3 H1 = normalize(L1 + V);
-    float spec = pow(max(dot(N, H1), 0.0), 48.0) * mix(0.32, 0.12, v_is_ink);
+    float spec = pow(max(dot(N, H1), 0.0), 48.0) * mix(0.32, 0.12, clamp(v_is_ink, 0.0, 1.0));
 
     vec3 color = base * (0.24 + diff1 * 0.78 + diff2 + diff3) + vec3(spec);
 
