@@ -212,7 +212,7 @@ mod tests {
             (&dx, font.as_slice()),
         ];
 
-        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both)
+        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, false)
             .expect("ZIP export should succeed");
         let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
             .expect("Output should be a valid ZIP archive");
@@ -232,6 +232,64 @@ mod tests {
                 "Expected {expected} inside dicecraft_set.zip"
             );
         }
+    }
+
+    #[test]
+    fn batch_zip_export_bundles_blanks_when_enabled() {
+        use std::io::Read;
+
+        let font = default_font_bytes();
+        let mut d6 = DiceConfig::for_type(DiceType::D6);
+        d6.size_mm = 22.0;
+        d6.faces[0].text = "CRIT".into();
+
+        let mut d20 = DiceConfig::for_type(DiceType::D20);
+        d20.chamfer_mm = 1.0;
+
+        let mut dx = DiceConfig::for_type(DiceType::DX);
+        dx.set_dx_sides(12);
+
+        let items: Vec<(&DiceConfig, &[u8])> = vec![
+            (&d6, font.as_slice()),
+            (&d20, font.as_slice()),
+            (&dx, font.as_slice()),
+        ];
+
+        let zip_bytes = build_dice_set_zip(&items, ExportFormat::Both, true)
+            .expect("ZIP export with blanks should succeed");
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+            .expect("Output should be a valid ZIP archive");
+
+        // 3 dice x 2 formats x 2 (numbered + blank) = 12 files
+        assert_eq!(archive.len(), 12);
+        for expected in [
+            "dicecraft_d6.stl",
+            "dicecraft_d6.step",
+            "dicecraft_d6_blank.stl",
+            "dicecraft_d6_blank.step",
+            "dicecraft_d20.stl",
+            "dicecraft_d20.step",
+            "dicecraft_d20_blank.stl",
+            "dicecraft_d20_blank.step",
+            "dicecraft_dx_12.stl",
+            "dicecraft_dx_12.step",
+            "dicecraft_dx_12_blank.stl",
+            "dicecraft_dx_12_blank.step",
+        ] {
+            assert!(
+                archive.by_name(expected).is_ok(),
+                "Expected {expected} inside dicecraft_set.zip"
+            );
+        }
+
+        // Verify blank D6 STEP contains exact 6 planar faces with zero number cutouts
+        let mut blank_step = String::new();
+        archive
+            .by_name("dicecraft_d6_blank.step")
+            .unwrap()
+            .read_to_string(&mut blank_step)
+            .unwrap();
+        assert_eq!(blank_step.matches("=ADVANCED_FACE(").count(), 6);
     }
 
     #[test]

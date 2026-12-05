@@ -58,6 +58,7 @@ pub struct DiceCraftApp {
     /// Batch export selection checkboxes per dice type.
     export_selected: HashMap<DiceType, bool>,
     export_format: ExportFormat,
+    export_bundle_blanks: bool,
     show_export_window: bool,
 
     fonts: Vec<FontEntry>,
@@ -112,6 +113,7 @@ impl DiceCraftApp {
             saved_types: HashSet::new(),
             export_selected,
             export_format: ExportFormat::StlAscii,
+            export_bundle_blanks: false,
             show_export_window: false,
             fonts,
             selected_face: 0,
@@ -373,16 +375,20 @@ impl DiceCraftApp {
             .map(|&dt| (&self.configs[&dt], self.font_bytes_for(dt)))
             .collect();
 
-        match build_dice_set_zip(&items, self.export_format) {
+        match build_dice_set_zip(&items, self.export_format, self.export_bundle_blanks) {
             Ok(zip_bytes) => {
                 let count = selected_types.len();
                 let fmt = self.export_format.label();
+                let blanks_note = if self.export_bundle_blanks {
+                    " + blanks"
+                } else {
+                    ""
+                };
                 let inbox = self.async_inbox.clone();
                 spawn_file_save("dicecraft_set.zip", &["zip"], zip_bytes, move |msg| {
-                    inbox
-                        .lock()
-                        .unwrap()
-                        .push(AsyncEvent::Status(format!("{msg} ({count} dice, {fmt})")));
+                    inbox.lock().unwrap().push(AsyncEvent::Status(format!(
+                        "{msg} ({count} dice{blanks_note}, {fmt})"
+                    )));
                 });
             }
             Err(e) => {
@@ -653,6 +659,12 @@ impl eframe::App for DiceCraftApp {
                             ui.selectable_value(&mut self.export_format, fmt, fmt.label());
                         }
                     });
+
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut self.export_bundle_blanks, "Bundle blanks with export")
+                        .on_hover_text(
+                            "Also export an unnumbered blank version of each selected die with identical shape and dimensions",
+                        );
 
                     ui.add_space(8.0);
                     let selected_count = DiceType::ALL

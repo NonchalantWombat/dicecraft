@@ -386,4 +386,16 @@ impl DiceConfig {
             }
         }
     }
+
+    /// Return a copy of this configuration with all face numbers and custom face SVGs cleared,
+    /// preserving the exact shape, scale, dimensions, chamfer, fillet, and coin outline.
+    pub fn as_blank(&self) -> Self {
+        let mut blank = self.clone();
+        for face in &mut blank.faces {
+            face.text.clear();
+            face.custom_svg = None;
+            face.custom_svg_name = None;
+        }
+        blank
+    }
 }

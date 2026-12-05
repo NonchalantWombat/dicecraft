@@ -24,10 +24,40 @@ impl ExportFormat {
     }
 }
 
+fn write_die_entries(
+    zip: &mut ZipWriter<Cursor<Vec<u8>>>,
+    options: SimpleFileOptions,
+    cfg: &DiceConfig,
+    font_bytes: &[u8],
+    base_name: &str,
+    format: ExportFormat,
+) -> Result<(), String> {
+    if matches!(format, ExportFormat::StlAscii | ExportFormat::Both) {
+        let mesh = build_dice_mesh(cfg, font_bytes);
+        let stl_str = to_ascii_stl(&mesh, base_name);
+        zip.start_file(format!("{base_name}.stl"), options)
+            .map_err(|e| format!("ZIP error: {e}"))?;
+        zip.write_all(stl_str.as_bytes())
+            .map_err(|e| format!("ZIP write error: {e}"))?;
+    }
+
+    if matches!(format, ExportFormat::Step | ExportFormat::Both) {
+        let step_str = to_step(cfg, font_bytes, base_name);
+        zip.start_file(format!("{base_name}.step"), options)
+            .map_err(|e| format!("ZIP error: {e}"))?;
+        zip.write_all(step_str.as_bytes())
+            .map_err(|e| format!("ZIP write error: {e}"))?;
+    }
+
+    Ok(())
+}
+
 /// Generate meshes for every selected dice config and package them into an in-memory `.zip` archive.
+/// When `bundle_blanks` is `true`, an unnumbered `<name>_blank` geometry export is included alongside each die.
 pub fn build_dice_set_zip(
     selected_configs: &[(&DiceConfig, &[u8])],
     format: ExportFormat,
+    bundle_blanks: bool,
 ) -> Result<Vec<u8>, String> {
     if selected_configs.is_empty() {
         return Err("No dice types selected for export.".into());
@@ -53,21 +83,12 @@ pub fn build_dice_set_zip(
             )
         };
 
-        if matches!(format, ExportFormat::StlAscii | ExportFormat::Both) {
-            let mesh = build_dice_mesh(cfg, font_bytes);
-            let stl_str = to_ascii_stl(&mesh, &base_name);
-            zip.start_file(format!("{base_name}.stl"), options)
-                .map_err(|e| format!("ZIP error: {e}"))?;
-            zip.write_all(stl_str.as_bytes())
-                .map_err(|e| format!("ZIP write error: {e}"))?;
-        }
+        write_die_entries(&mut zip, options, cfg, font_bytes, &base_name, format)?;
 
-        if matches!(format, ExportFormat::Step | ExportFormat::Both) {
-            let step_str = to_step(cfg, font_bytes, &base_name);
-            zip.start_file(format!("{base_name}.step"), options)
-                .map_err(|e| format!("ZIP error: {e}"))?;
-            zip.write_all(step_str.as_bytes())
-                .map_err(|e| format!("ZIP write error: {e}"))?;
+        if bundle_blanks {
+            let blank_cfg = cfg.as_blank();
+            let blank_name = format!("{base_name}_blank");
+            write_die_entries(&mut zip, options, &blank_cfg, &[], &blank_name, format)?;
         }
     }
 
