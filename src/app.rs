@@ -128,7 +128,7 @@ impl DiceCraftApp {
             mesh: Arc::new(mesh),
             mesh_generation: 1,
             dirty: false,
-            status_message: "Ready — edits per dice type are retained automatically when switching."
+            status_message: "DiceCraft v1.0 ready — edits per dice type are retained automatically when switching."
                 .into(),
             gl_renderer: Arc::new(Mutex::new(gl_renderer)),
             async_inbox: Arc::new(Mutex::new(Vec::new())),
@@ -564,9 +564,9 @@ impl eframe::App for DiceCraftApp {
                             self.camera = OrbitCamera::default();
                         }
                         if ui
-                            .checkbox(&mut self.view_supports, "View Supports (⚠️ EXPERIMENTAL)")
+                            .checkbox(&mut self.view_supports, "View Fin Supports")
                             .on_hover_text(
-                                "EXPERIMENTAL: Preview resin 3D-printing fin supports (vertex-down orientation)",
+                                "Preview resin 3D-printing fin supports (vertex-down orientation)",
                             )
                             .changed()
                         {
@@ -704,10 +704,10 @@ impl eframe::App for DiceCraftApp {
                         );
                     ui.checkbox(
                         &mut self.export_stl_with_supports,
-                        "Export STL with supports (⚠️ EXPERIMENTAL)",
+                        "Export STL with fin supports",
                     )
                     .on_hover_text(
-                        "EXPERIMENTAL: Orient each STL vertex-down on Z=0 with pre-generated resin fin supports",
+                        "Orient each STL vertex-down on Z=0 with pre-generated resin fin supports",
                     );
 
                     ui.add_space(8.0);

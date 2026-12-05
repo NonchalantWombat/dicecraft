@@ -1,4 +1,4 @@
-# DiceCraft
+# DiceCraft v1.0
 
 A lightweight, cross-platform **Rust** application for designing, customizing, and exporting 3D-printable polyhedral dice models. Runs natively on **Windows** and **Linux**, as well as **in-browser** via WebAssembly.
 
@@ -24,6 +24,8 @@ A lightweight, cross-platform **Rust** application for designing, customizing, a
   - Hardware-accelerated OpenGL / WebGL2 preview with orbit/zoom camera, face-focusing, studio lighting, and wireframe mode.
   - Independent saved configurations per dice type so edits are retained when switching between dice.
   - Export watertight **ASCII `.stl`** or **ISO 10303-21 `.step`** CAD solids in millimeter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
+  - **Resin 3D-Printing Fin Supports**: Preview and export vertex-down **fin supports** with self-supporting triangular drainage vents and scale-independent wall/tip geometry.
+  - **Blank Dice Bundling**: Optionally bundle matching unnumbered blank dice alongside exported sets.
   - Save and load `.json` presets (single die or full multi-dice set).
 
 ---

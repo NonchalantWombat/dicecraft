@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 560.0])
-            .with_title("DiceCraft — 3D Polyhedral Dice Generator")
+            .with_title("DiceCraft v1.0 — 3D Polyhedral Dice Generator")
             .with_icon(std::sync::Arc::new(icon::create_window_icon())),
         depth_buffer: 24,
         ..Default::default()
