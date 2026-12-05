@@ -476,4 +476,76 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn resin_fin_supports_are_watertight_2_manifold() {
+        use std::collections::HashMap;
+
+        let font = default_font_bytes();
+        let mut cases: Vec<(String, DiceConfig)> = DiceType::ALL
+            .into_iter()
+            .map(|dt| (format!("{dt:?}"), DiceConfig::for_type(dt)))
+            .collect();
+
+        for sides in [6, 14, 50] {
+            let mut dx = DiceConfig::for_type(DiceType::DX);
+            dx.set_dx_sides(sides);
+            cases.push((format!("DX({sides})"), dx));
+        }
+
+        let mut d6_cf = DiceConfig::for_type(DiceType::D6);
+        d6_cf.chamfer_mm = 1.5;
+        d6_cf.fillet_radius_mm = 1.0;
+        cases.push(("D6_chamfer_fillet".into(), d6_cf));
+
+        let mut d20_cf = DiceConfig::for_type(DiceType::D20);
+        d20_cf.chamfer_mm = 1.2;
+        d20_cf.fillet_radius_mm = 0.8;
+        cases.push(("D20_chamfer_fillet".into(), d20_cf));
+
+        for (label, cfg) in cases {
+            let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+            let mut half_edges: HashMap<((i64, i64, i64), (i64, i64, i64)), usize> =
+                HashMap::new();
+            let mut support_tris = 0usize;
+
+            let q = |p: [f32; 3]| -> (i64, i64, i64) {
+                (
+                    (p[0] as f64 * 1000.0).round() as i64,
+                    (p[1] as f64 * 1000.0).round() as i64,
+                    (p[2] as f64 * 1000.0).round() as i64,
+                )
+            };
+
+            for tri in supported.indices.chunks_exact(3) {
+                let v0 = supported.vertices[tri[0] as usize];
+                let v1 = supported.vertices[tri[1] as usize];
+                let v2 = supported.vertices[tri[2] as usize];
+                if v0.is_ink < 1.5 {
+                    continue;
+                }
+                support_tris += 1;
+                let pts = [q(v0.position), q(v1.position), q(v2.position)];
+                for e in 0..3 {
+                    let a = pts[e];
+                    let b = pts[(e + 1) % 3];
+                    assert_ne!(a, b, "{label}: degenerate support edge");
+                    *half_edges.entry((a, b)).or_insert(0) += 1;
+                }
+            }
+
+            assert!(support_tris > 0, "{label}: expected support triangles");
+            for (&(a, b), &count) in &half_edges {
+                assert_eq!(
+                    count, 1,
+                    "{label}: duplicate/overlapping support half-edge ({a:?} -> {b:?}) count={count}"
+                );
+                let rev = half_edges.get(&(b, a)).copied().unwrap_or(0);
+                assert_eq!(
+                    rev, 1,
+                    "{label}: open/non-manifold support edge ({a:?} -> {b:?}) rev={rev}"
+                );
+            }
+        }
+    }
 }

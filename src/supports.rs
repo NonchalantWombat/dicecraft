@@ -1,5 +1,6 @@
 use glam::{Quat, Vec3};
-use std::f32::consts::FRAC_PI_2;
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::mesh_gen::{build_dice_mesh, make_circle_contour, DiceMesh, MeshVertex};
 use crate::model::{DiceConfig, DiceType};
@@ -84,23 +85,20 @@ pub fn build_supported_dice_mesh(
     }
     let y_plate = min_y - params.lift_mm;
 
-    // Collect edges to support with vertical fin walls.
+    // Collect edges to support with unified mitered fin walls.
     let support_edges = if config.dice_type == DiceType::D2 {
         select_coin_support_edges(config, rot, min_y, max_y)
     } else {
         select_polyhedron_support_edges(&base_edges, rot, min_y, max_y)
     };
 
-    for (a, b) in support_edges {
-        emit_fin_solid(
-            a,
-            b,
-            y_plate,
-            &params,
-            &mut mesh.vertices,
-            &mut mesh.indices,
-        );
-    }
+    emit_mitered_fin_network(
+        &support_edges,
+        y_plate,
+        &params,
+        &mut mesh.vertices,
+        &mut mesh.indices,
+    );
 
     if for_slicer_z_up {
         // Proper +90° X rotation (det = +1) mapping Y-up (plate at y_plate) to Z-up (plate at z = 0).
@@ -230,117 +228,347 @@ fn select_coin_support_edges(
     selected
 }
 
-fn emit_fin_solid(
-    a: Vec3,
-    b: Vec3,
+// ---------------------------------------------------------------------------
+// Unified Mitered 2-Manifold Fin Network
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct IncidentEdge {
+    to: usize,
+    dir_xz: Vec3,
+    len_xz: f32,
+    angle: f32,
+}
+
+#[derive(Clone)]
+struct NodeCorners {
+    /// For each sorted incident edge `j`, `[left_pt_tier0..3]`.
+    left_pts: Vec<[Vec3; 4]>,
+    /// For each sorted incident edge `j`, `[right_pt_tier0..3]`.
+    right_pts: Vec<[Vec3; 4]>,
+    /// Whether sector `j` (from `e_j` CCW to `e_{j+1}`) uses a 2-point bevel instead of a single miter.
+    sector_has_bevel: Vec<bool>,
+    ///Lookup `(neighbor_id) -> sorted incident index j`.
+    edge_lookup: HashMap<usize, usize>,
+}
+
+fn quantize_node(p: Vec3) -> (i64, i64, i64) {
+    // 0.01 mm node welding precision
+    (
+        (p.x * 100.0).round() as i64,
+        (p.y * 100.0).round() as i64,
+        (p.z * 100.0).round() as i64,
+    )
+}
+
+fn tier_ys(v: Vec3, y_plate: f32, params: &SupportParams) -> [f32; 4] {
+    let y_top = v.y + params.penetration_mm;
+    let y_flange_top = y_plate + params.base_flange_height_mm;
+    let y_shoulder = (v.y - params.taper_height_mm)
+        .max(y_flange_top + 0.05)
+        .min(y_top - 0.05);
+    [y_top, y_shoulder, y_flange_top, y_plate]
+}
+
+fn emit_mitered_fin_network(
+    raw_edges: &[(Vec3, Vec3)],
     y_plate: f32,
     params: &SupportParams,
     vertices: &mut Vec<MeshVertex>,
     indices: &mut Vec<u32>,
 ) {
-    let dx = b.x - a.x;
-    let dz = b.z - a.z;
-    let horiz_len = dx.hypot(dz);
-    if horiz_len < 0.05 {
+    if raw_edges.is_empty() {
         return;
     }
 
-    // Horizontal perpendicular unit normal to the projected line in XZ.
-    let side_n = Vec3::new(-dz / horiz_len, 0.0, dx / horiz_len);
-    let end_dir = (b - a).normalize_or_zero();
-    if end_dir.length_squared() < 0.5 {
+    // 1. Weld unique nodes and deduplicate undirected edges.
+    let mut node_map: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut nodes: Vec<Vec3> = Vec::new();
+    let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+
+    let mut get_node = |p: Vec3| -> usize {
+        let key = quantize_node(p);
+        if let Some(&id) = node_map.get(&key) {
+            id
+        } else {
+            let id = nodes.len();
+            node_map.insert(key, id);
+            nodes.push(p);
+            id
+        }
+    };
+
+    for &(pa, pb) in raw_edges {
+        if (pb.x - pa.x).hypot(pb.z - pa.z) < 0.05 {
+            continue;
+        }
+        let u = get_node(pa);
+        let v = get_node(pb);
+        if u == v {
+            continue;
+        }
+        let key = if u < v { (u, v) } else { (v, u) };
+        if edge_set.insert(key) {
+            edges.push(key);
+        }
+    }
+    drop(get_node);
+    // Filter out any edge whose welded endpoints became closer than 0.05 mm in XZ
+    edges.retain(|&(u, v)| (nodes[v].x - nodes[u].x).hypot(nodes[v].z - nodes[u].z) >= 0.05);
+
+    if edges.is_empty() {
         return;
     }
 
-    let prof_a = build_fin_profile(a, side_n, y_plate, params);
-    let prof_b = build_fin_profile(b, side_n, y_plate, params);
-    let fin_center = (a + b) * 0.5;
-    let fin_mid = Vec3::new(fin_center.x, y_plate + params.lift_mm * 0.5, fin_center.z);
-
-    // 8 side quads connecting prof_a[k] -> prof_b[k] around the perimeter
-    for k in 0..8 {
-        let kn = (k + 1) % 8;
-        let p00 = prof_a[k];
-        let p10 = prof_a[kn];
-        let p11 = prof_b[kn];
-        let p01 = prof_b[k];
-
-        let q_center = (p00 + p10 + p11 + p01) * 0.25;
-        let outward_hint = (q_center - fin_mid).normalize_or_zero();
-        emit_support_quad(p00, p10, p11, p01, outward_hint, vertices, indices);
+    // 2. Build sorted CCW adjacency in XZ (viewed from +Y above) for every node.
+    let mut adj: Vec<Vec<IncidentEdge>> = vec![Vec::new(); nodes.len()];
+    for &(u, v) in &edges {
+        for (src, dst) in [(u, v), (v, u)] {
+            let d_raw = Vec3::new(
+                nodes[dst].x - nodes[src].x,
+                0.0,
+                nodes[dst].z - nodes[src].z,
+            );
+            let len_xz = d_raw.length();
+            let dir_xz = d_raw / len_xz;
+            // CCW angle around +Y looking down: +X = 0, -Z = +PI/2, -X = PI, +Z = -PI/2
+            let angle = (-dir_xz.z).atan2(dir_xz.x);
+            adj[src].push(IncidentEdge {
+                to: dst,
+                dir_xz,
+                len_xz,
+                angle,
+            });
+        }
     }
-
-    // End-caps at A (facing -end_dir) and B (facing +end_dir)
-    emit_profile_cap(&prof_a, -end_dir, vertices, indices);
-    emit_profile_cap(&prof_b, end_dir, vertices, indices);
-}
-
-fn build_fin_profile(p: Vec3, side_n: Vec3, y_plate: f32, params: &SupportParams) -> [Vec3; 8] {
-    let tip_half = params.tip_thickness_mm * 0.5;
-    let body_half = params.body_thickness_mm * 0.5;
-    let flange_half = params.base_flange_width_mm * 0.5;
-
-    let y_top = p.y + params.penetration_mm;
-    let y_flange_top = y_plate + params.base_flange_height_mm;
-    let y_shoulder = (p.y - params.taper_height_mm)
-        .max(y_flange_top + 0.05)
-        .min(y_top - 0.05);
-
-    [
-        Vec3::new(p.x, y_top, p.z) + side_n * tip_half,
-        Vec3::new(p.x, y_top, p.z) - side_n * tip_half,
-        Vec3::new(p.x, y_shoulder, p.z) - side_n * body_half,
-        Vec3::new(p.x, y_flange_top, p.z) - side_n * body_half,
-        Vec3::new(p.x, y_plate, p.z) - side_n * flange_half,
-        Vec3::new(p.x, y_plate, p.z) + side_n * flange_half,
-        Vec3::new(p.x, y_flange_top, p.z) + side_n * body_half,
-        Vec3::new(p.x, y_shoulder, p.z) + side_n * body_half,
-    ]
-}
-
-fn emit_support_quad(
-    p00: Vec3,
-    p10: Vec3,
-    p11: Vec3,
-    p01: Vec3,
-    outward_hint: Vec3,
-    vertices: &mut Vec<MeshVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let raw_n = (p10 - p00).cross(p11 - p00).normalize_or_zero();
-    if raw_n.length_squared() < 0.25 {
-        return;
-    }
-    let flip = raw_n.dot(outward_hint) < 0.0;
-    let n = if flip { -raw_n } else { raw_n }.to_array();
-
-    let base = vertices.len() as u32;
-    for p in [p00, p10, p11, p01] {
-        vertices.push(MeshVertex {
-            position: p.to_array(),
-            normal: n,
-            is_ink: 2.0,
-            face_index: -1.0,
+    for list in &mut adj {
+        list.sort_by(|a, b| {
+            a.angle
+                .partial_cmp(&b.angle)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
     }
 
-    if !flip {
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    } else {
-        indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    // 3. Compute exact 4-tier mitered/beveled corners around every node.
+    let half_widths = [
+        params.tip_thickness_mm * 0.5,
+        params.body_thickness_mm * 0.5,
+        params.body_thickness_mm * 0.5,
+        params.base_flange_width_mm * 0.5,
+    ];
+
+    let mut node_corners: Vec<NodeCorners> = Vec::with_capacity(nodes.len());
+    for (nid, list) in adj.iter().enumerate() {
+        let v = nodes[nid];
+        let ys = tier_ys(v, y_plate, params);
+        let k = list.len();
+        let mut left_pts = vec![[Vec3::ZERO; 4]; k];
+        let mut right_pts = vec![[Vec3::ZERO; 4]; k];
+        let mut sector_has_bevel = vec![false; k];
+        let mut edge_lookup = HashMap::with_capacity(k);
+        for (j, ie) in list.iter().enumerate() {
+            edge_lookup.insert(ie.to, j);
+        }
+
+        if k == 1 {
+            let d = list[0].dir_xz;
+            let l_n = Vec3::new(d.z, 0.0, -d.x); // Y x d
+            let r_n = -l_n;
+            for t in 0..4 {
+                left_pts[0][t] = Vec3::new(v.x, ys[t], v.z) + l_n * half_widths[t];
+                right_pts[0][t] = Vec3::new(v.x, ys[t], v.z) + r_n * half_widths[t];
+            }
+        } else if k >= 2 {
+            for j in 0..k {
+                let j_next = (j + 1) % k;
+                let ej = list[j];
+                let en = list[j_next];
+
+                let mut delta = en.angle - ej.angle;
+                if delta <= 0.0 {
+                    delta += std::f32::consts::TAU;
+                }
+
+                let u_n = Vec3::new(ej.dir_xz.z, 0.0, -ej.dir_xz.x); // left(ej)
+                let w_n = Vec3::new(-en.dir_xz.z, 0.0, en.dir_xz.x); // right(en)
+
+                if delta > 1.35 * PI {
+                    sector_has_bevel[j] = true;
+                    for t in 0..4 {
+                        left_pts[j][t] = Vec3::new(v.x, ys[t], v.z) + u_n * half_widths[t];
+                        right_pts[j_next][t] = Vec3::new(v.x, ys[t], v.z) + w_n * half_widths[t];
+                    }
+                } else {
+                    let denom = 1.0 + u_n.dot(w_n);
+                    let unit_miter = if denom > 1e-4 {
+                        (u_n + w_n) / denom
+                    } else {
+                        (ej.dir_xz + en.dir_xz).normalize_or_zero() * 2.5
+                    };
+
+                    for t in 0..4 {
+                        let hw = half_widths[t];
+                        let mut rel = unit_miter * hw;
+                        let max_len = 2.5 * hw;
+                        let mut scale = 1.0_f32;
+
+                        let r_len = rel.length();
+                        if r_len > max_len && r_len > 1e-6 {
+                            scale = scale.min(max_len / r_len);
+                        }
+                        let proj_j = rel.dot(ej.dir_xz);
+                        let limit_j = 0.42 * ej.len_xz;
+                        if proj_j > limit_j && proj_j > 1e-6 {
+                            scale = scale.min(limit_j / proj_j);
+                        }
+                        let proj_n = rel.dot(en.dir_xz);
+                        let limit_n = 0.42 * en.len_xz;
+                        if proj_n > limit_n && proj_n > 1e-6 {
+                            scale = scale.min(limit_n / proj_n);
+                        }
+
+                        rel *= scale;
+                        let pt = Vec3::new(v.x + rel.x, ys[t], v.z + rel.z);
+                        left_pts[j][t] = pt;
+                        right_pts[j_next][t] = pt;
+                    }
+                }
+            }
+        }
+
+        node_corners.push(NodeCorners {
+            left_pts,
+            right_pts,
+            sector_has_bevel,
+            edge_lookup,
+        });
+    }
+
+    // 4. Emit deterministic, outward-wound 2-manifold geometry.
+
+    // 4a. Left wall strips for every directed half-edge (u -> v), covering both sides of every edge.
+    for (u, list) in adj.iter().enumerate() {
+        for (ju, ie) in list.iter().enumerate() {
+            let v = ie.to;
+            let jv = node_corners[v].edge_lookup[&u];
+            let u_l = &node_corners[u].left_pts[ju];
+            let v_r = &node_corners[v].right_pts[jv];
+            for t in 0..3 {
+                emit_support_quad_exact(
+                    u_l[t],
+                    v_r[t],
+                    v_r[t + 1],
+                    u_l[t + 1],
+                    vertices,
+                    indices,
+                );
+            }
+        }
+    }
+
+    // 4b. Top ridge (Tier 0, +Y) & Bottom flange (Tier 3, -Y) once per undirected edge.
+    for &(u, v) in &edges {
+        let ju = node_corners[u].edge_lookup[&v];
+        let jv = node_corners[v].edge_lookup[&u];
+
+        let u_l = node_corners[u].left_pts[ju];
+        let u_r = node_corners[u].right_pts[ju];
+        let v_l = node_corners[v].left_pts[jv];
+        let v_r = node_corners[v].right_pts[jv];
+
+        emit_support_quad_exact(u_l[0], u_r[0], v_l[0], v_r[0], vertices, indices);
+        emit_support_quad_exact(u_r[3], u_l[3], v_r[3], v_l[3], vertices, indices);
+    }
+
+    // 4c. End-caps, reflex bevel walls, and junction hub caps per node.
+    for (nid, list) in adj.iter().enumerate() {
+        let k = list.len();
+        if k == 0 {
+            continue;
+        }
+        let nc = &node_corners[nid];
+
+        if k == 1 {
+            // Free fin tip end-cap
+            let l = nc.left_pts[0];
+            let r = nc.right_pts[0];
+            for t in 0..3 {
+                emit_support_quad_exact(r[t], l[t], l[t + 1], r[t + 1], vertices, indices);
+            }
+            continue;
+        }
+
+        // Reflex bevel wall strips
+        for j in 0..k {
+            if nc.sector_has_bevel[j] {
+                let j_next = (j + 1) % k;
+                let ba = nc.left_pts[j];
+                let bb = nc.right_pts[j_next];
+                for t in 0..3 {
+                    emit_support_quad_exact(bb[t], ba[t], ba[t + 1], bb[t + 1], vertices, indices);
+                }
+            }
+        }
+
+        // Build CCW perimeter rings for Tier 0 (Top) and Tier 3 (Bottom).
+        // When k == 2 and neither sector has a bevel, ring.len() == 2 and top/bottom edges
+        // already meet directly along the shared crease.
+        let mut top_ring: Vec<Vec3> = Vec::with_capacity(k * 2);
+        let mut bot_ring: Vec<Vec3> = Vec::with_capacity(k * 2);
+        for j in 0..k {
+            top_ring.push(nc.right_pts[j][0]);
+            bot_ring.push(nc.right_pts[j][3]);
+            if nc.sector_has_bevel[j] {
+                top_ring.push(nc.left_pts[j][0]);
+                bot_ring.push(nc.left_pts[j][3]);
+            }
+        }
+
+        let m = top_ring.len();
+        if m == 3 {
+            emit_support_tri_exact(top_ring[0], top_ring[1], top_ring[2], vertices, indices);
+            emit_support_tri_exact(bot_ring[0], bot_ring[2], bot_ring[1], vertices, indices);
+        } else if m >= 4 {
+            let ys = tier_ys(nodes[nid], y_plate, params);
+            let c_top = Vec3::new(nodes[nid].x, ys[0], nodes[nid].z);
+            let c_bot = Vec3::new(nodes[nid].x, ys[3], nodes[nid].z);
+            for i in 0..m {
+                let inx = (i + 1) % m;
+                emit_support_tri_exact(c_top, top_ring[i], top_ring[inx], vertices, indices);
+                emit_support_tri_exact(c_bot, bot_ring[inx], bot_ring[i], vertices, indices);
+            }
+        }
     }
 }
 
-fn emit_profile_cap(
-    prof: &[Vec3; 8],
-    outward_normal: Vec3,
+fn emit_support_quad_exact(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
     vertices: &mut Vec<MeshVertex>,
     indices: &mut Vec<u32>,
 ) {
-    let n = outward_normal.normalize_or_zero();
-    let n_arr = n.to_array();
+    emit_support_tri_exact(p0, p1, p2, vertices, indices);
+    emit_support_tri_exact(p0, p2, p3, vertices, indices);
+}
+
+fn emit_support_tri_exact(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    vertices: &mut Vec<MeshVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+    let n_arr = if n.length_squared() > 1e-6 {
+        n.to_array()
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let base = vertices.len() as u32;
-    for &p in prof {
+    for p in [p0, p1, p2] {
         vertices.push(MeshVertex {
             position: p.to_array(),
             normal: n_arr,
@@ -348,26 +576,5 @@ fn emit_profile_cap(
             face_index: -1.0,
         });
     }
-
-    // Triangulate the 3 horizontal trapezoid/rectangle rungs:
-    // (0,1,2,7), (2,3,6,7), (3,4,5,6)
-    let tris = [
-        [0u32, 1, 2],
-        [0, 2, 7],
-        [2, 3, 6],
-        [2, 6, 7],
-        [3, 4, 5],
-        [3, 5, 6],
-    ];
-    for [a, b, c] in tris {
-        let pa = prof[a as usize];
-        let pb = prof[b as usize];
-        let pc = prof[c as usize];
-        let tri_n = (pb - pa).cross(pc - pa);
-        if tri_n.dot(n) >= 0.0 {
-            indices.extend_from_slice(&[base + a, base + b, base + c]);
-        } else {
-            indices.extend_from_slice(&[base + a, base + c, base + b]);
-        }
-    }
+    indices.extend_from_slice(&[base, base + 1, base + 2]);
 }
