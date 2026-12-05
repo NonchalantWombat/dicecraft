@@ -129,13 +129,13 @@ fn compute_vertex_down_rotation(
     }
 
     let mut best_v: Option<Vec3> = None;
-    let mut best_r2 = -1.0_f32;
+    let mut best_r = -1.0_f32;
     let mut best_y = f32::MAX;
 
     let mut consider = |p: Vec3| {
-        let r2 = p.length_squared();
-        if r2 > best_r2 + 1e-2 || ((r2 - best_r2).abs() <= 1e-2 && p.y < best_y) {
-            best_r2 = r2;
+        let r = p.length();
+        if r > best_r + 0.05 || ((r - best_r).abs() <= 0.05 && p.y < best_y) {
+            best_r = r;
             best_y = p.y;
             best_v = Some(p);
         }
@@ -258,14 +258,7 @@ struct NodeCorners {
     edge_lookup: HashMap<usize, usize>,
 }
 
-fn quantize_node(p: Vec3) -> (i64, i64, i64) {
-    // 0.01 mm node welding precision
-    (
-        (p.x * 100.0).round() as i64,
-        (p.y * 100.0).round() as i64,
-        (p.z * 100.0).round() as i64,
-    )
-}
+const NODE_WELD_EPS_SQ: f32 = 0.02 * 0.02;
 
 fn tier_ys(v: Vec3, y_plate: f32, params: &SupportParams) -> [f32; 5] {
     let y_top = v.y + params.penetration_mm;
@@ -288,19 +281,19 @@ fn emit_mitered_fin_network(
         return;
     }
 
-    // 1. Weld unique nodes and deduplicate undirected edges.
-    let mut node_map: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    // 1. Weld unique nodes using Euclidean distance clustering and deduplicate undirected edges.
     let mut nodes: Vec<Vec3> = Vec::new();
     let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
     let mut edges: Vec<(usize, usize)> = Vec::new();
 
     let mut get_node = |p: Vec3| -> usize {
-        let key = quantize_node(p);
-        if let Some(&id) = node_map.get(&key) {
+        if let Some(id) = nodes
+            .iter()
+            .position(|existing| existing.distance_squared(p) < NODE_WELD_EPS_SQ)
+        {
             id
         } else {
             let id = nodes.len();
-            node_map.insert(key, id);
             nodes.push(p);
             id
         }

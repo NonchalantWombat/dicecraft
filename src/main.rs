@@ -577,4 +577,30 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn d20_supports_consistent_across_all_sizes() {
+        let font = default_font_bytes();
+        let sizes = [10.0, 16.0, 20.0, 25.0, 33.5, 36.0, 42.5, 50.0];
+        let mut expected_support_tris: Option<usize> = None;
+
+        for size in sizes {
+            let mut cfg = DiceConfig::for_type(DiceType::D20);
+            cfg.size_mm = size;
+            let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+            let support_tris = supported
+                .indices
+                .chunks_exact(3)
+                .filter(|tri| supported.vertices[tri[0] as usize].is_ink > 1.5)
+                .count();
+
+            match expected_support_tris {
+                None => expected_support_tris = Some(support_tris),
+                Some(exp) => assert_eq!(
+                    support_tris, exp,
+                    "D20 at size {size} mm produced {support_tris} support tris, expected {exp}"
+                ),
+            }
+        }
+    }
 }

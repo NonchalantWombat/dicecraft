@@ -593,6 +593,11 @@ fn planes_d20(size_mm: f32) -> Vec<HalfSpacePlane> {
 
 fn build_faces_from_planes(planes: &[HalfSpacePlane]) -> Vec<PolyhedronFace> {
     let mut faces = Vec::with_capacity(planes.len());
+    let max_dist = planes
+        .iter()
+        .map(|p| p.dist.abs())
+        .fold(1.0_f32, f32::max);
+    let big = (max_dist * 12.0).max(50.0);
 
     for (i, pi) in planes.iter().enumerate() {
         let n = pi.normal;
@@ -604,7 +609,6 @@ fn build_faces_from_planes(planes: &[HalfSpacePlane]) -> Vec<PolyhedronFace> {
         };
         let v = n.cross(u).normalize();
 
-        let big = 500.0;
         let mut poly = vec![
             p0 - u * big - v * big,
             p0 + u * big - v * big,
@@ -698,28 +702,23 @@ fn clip_polygon_3d_halfspace(poly: &[Vec3], plane_n: Vec3, plane_d: f32) -> Vec<
     out
 }
 
-fn quantize_vertex(v: Vec3) -> (i64, i64, i64) {
-    let scale = 1000.0; // 0.001 mm welding precision
-    (
-        (v.x * scale).round() as i64,
-        (v.y * scale).round() as i64,
-        (v.z * scale).round() as i64,
-    )
-}
+const WELD_EPS_SQ: f32 = 0.02 * 0.02;
 
 fn collect_unique_vertices(faces: &[PolyhedronFace]) -> Vec<Vec3> {
-    let mut map: HashMap<(i64, i64, i64), Vec3> = HashMap::new();
+    let mut unique: Vec<Vec3> = Vec::new();
     for f in faces {
         for &v in &f.vertices_3d {
-            map.entry(quantize_vertex(v)).or_insert(v);
+            if !unique.iter().any(|u| u.distance_squared(v) < WELD_EPS_SQ) {
+                unique.push(v);
+            }
         }
     }
-    map.into_values().collect()
+    unique
 }
 
 fn extract_fillet_topology(core_faces: &[PolyhedronFace]) -> (Vec<FilletEdge>, Vec<FilletCorner>) {
-    // Assign canonical IDs to unique core vertices
-    let mut vert_map: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    // Assign canonical IDs to unique core vertices using Euclidean distance clustering
+    // (immune to fixed-grid rounding boundary splits across scales).
     let mut verts: Vec<Vec3> = Vec::new();
     let mut vert_incident_normals: Vec<Vec<Vec3>> = Vec::new();
 
@@ -730,12 +729,13 @@ fn extract_fillet_topology(core_faces: &[PolyhedronFace]) -> (Vec<FilletEdge>, V
         let m = face.vertices_3d.len();
         let mut vids: Vec<usize> = Vec::with_capacity(m);
         for &v in &face.vertices_3d {
-            let key = quantize_vertex(v);
-            let id = if let Some(&id) = vert_map.get(&key) {
-                id
+            let id = if let Some(existing_id) = verts
+                .iter()
+                .position(|existing| existing.distance_squared(v) < WELD_EPS_SQ)
+            {
+                existing_id
             } else {
                 let id = verts.len();
-                vert_map.insert(key, id);
                 verts.push(v);
                 vert_incident_normals.push(Vec::new());
                 id
