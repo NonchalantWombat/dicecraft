@@ -494,69 +494,66 @@ fn emit_mitered_fin_network(
             }
             emit_support_quad_exact(u_r[4], u_l[4], v_r[4], v_l[4], vertices, indices);
         } else {
-            // Cut a watertight drainage archway through Tiers 2..4 to prevent resin cup suction.
+            // Cut a self-supporting triangular (A-frame) drainage notch through Tiers 2..4
+            // to prevent resin cup suction without creating flat horizontal overhangs.
             let vent_w = (0.38 * min_span).clamp(0.45, 1.80);
             let half_f = (0.5 * vent_w / min_span).min(0.28);
             let sa = 0.5 - half_f;
             let sb = 0.5 + half_f;
 
+            let f3 = (params.base_flange_height_mm / params.vent_height_mm).clamp(0.05, 0.95);
+            let sa3 = sa + (0.5 - sa) * f3;
+            let sb3 = sb - (sb - 0.5) * f3;
+
             // Taper walls (t = 0: Tier 0 -> Tier 1)
             emit_support_quad_exact(u_l[0], v_r[0], v_r[1], u_l[1], vertices, indices);
             emit_support_quad_exact(v_l[0], u_r[0], u_r[1], v_l[1], vertices, indices);
 
-            // Notch boundary points at Tiers 2, 3, 4 (indices 0, 1, 2 correspond to tiers 2, 3, 4)
-            let a_l = [
-                u_l[2].lerp(v_r[2], sa),
-                u_l[3].lerp(v_r[3], sa),
-                u_l[4].lerp(v_r[4], sa),
-            ];
-            let b_l = [
-                u_l[2].lerp(v_r[2], sb),
-                u_l[3].lerp(v_r[3], sb),
-                u_l[4].lerp(v_r[4], sb),
-            ];
-            let a_r = [
-                u_r[2].lerp(v_l[2], sa),
-                u_r[3].lerp(v_l[3], sa),
-                u_r[4].lerp(v_l[4], sa),
-            ];
-            let b_r = [
-                u_r[2].lerp(v_l[2], sb),
-                u_r[3].lerp(v_l[3], sb),
-                u_r[4].lerp(v_l[4], sb),
-            ];
+            // Triangular apex points at Tier 2 (s = 0.5)
+            let m_l = u_l[2].lerp(v_r[2], 0.5);
+            let m_r = u_r[2].lerp(v_l[2], 0.5);
+
+            // Ramp boundary points at Tier 3 (flange top) & Tier 4 (build plate)
+            let a_l3 = u_l[3].lerp(v_r[3], sa3);
+            let a_l4 = u_l[4].lerp(v_r[4], sa);
+            let b_l3 = u_l[3].lerp(v_r[3], sb3);
+            let b_l4 = u_l[4].lerp(v_r[4], sb);
+
+            let a_r3 = u_r[3].lerp(v_l[3], sa3);
+            let a_r4 = u_r[4].lerp(v_l[4], sa);
+            let b_r3 = u_r[3].lerp(v_l[3], sb3);
+            let b_r4 = u_r[4].lerp(v_l[4], sb);
 
             // Upper body walls (Tier 1 -> Tier 2) with zero T-junctions
-            emit_support_tri_exact(u_l[1], v_r[1], b_l[0], vertices, indices);
-            emit_support_tri_exact(u_l[1], b_l[0], a_l[0], vertices, indices);
-            emit_support_tri_exact(u_l[1], a_l[0], u_l[2], vertices, indices);
-            emit_support_tri_exact(v_r[1], v_r[2], b_l[0], vertices, indices);
+            emit_support_tri_exact(u_l[1], v_r[1], m_l, vertices, indices);
+            emit_support_tri_exact(u_l[1], m_l, u_l[2], vertices, indices);
+            emit_support_tri_exact(v_r[1], v_r[2], m_l, vertices, indices);
 
-            emit_support_tri_exact(v_l[1], u_r[1], a_r[0], vertices, indices);
-            emit_support_tri_exact(v_l[1], a_r[0], b_r[0], vertices, indices);
-            emit_support_tri_exact(v_l[1], b_r[0], v_l[2], vertices, indices);
-            emit_support_tri_exact(u_r[1], u_r[2], a_r[0], vertices, indices);
+            emit_support_tri_exact(v_l[1], u_r[1], m_r, vertices, indices);
+            emit_support_tri_exact(v_l[1], m_r, v_l[2], vertices, indices);
+            emit_support_tri_exact(u_r[1], u_r[2], m_r, vertices, indices);
 
-            // Lower body (Tier 2 -> Tier 3) & Flange walls (Tier 3 -> Tier 4) for both pillars
-            for k in 0..2 {
-                let t = k + 2;
-                // Left pillar [0..sa]
-                emit_support_quad_exact(u_l[t], a_l[k], a_l[k + 1], u_l[t + 1], vertices, indices);
-                emit_support_quad_exact(a_r[k], u_r[t], u_r[t + 1], a_r[k + 1], vertices, indices);
-                // Right pillar [sb..1]
-                emit_support_quad_exact(b_l[k], v_r[t], v_r[t + 1], b_l[k + 1], vertices, indices);
-                emit_support_quad_exact(v_l[t], b_r[k], b_r[k + 1], v_l[t + 1], vertices, indices);
-                // Inner notch vertical jambs
-                emit_support_quad_exact(a_l[k], a_r[k], a_r[k + 1], a_l[k + 1], vertices, indices);
-                emit_support_quad_exact(b_r[k], b_l[k], b_l[k + 1], b_r[k + 1], vertices, indices);
-            }
+            // Lower body walls (Tier 2 -> Tier 3)
+            emit_support_quad_exact(u_l[2], m_l, a_l3, u_l[3], vertices, indices);
+            emit_support_quad_exact(m_r, u_r[2], u_r[3], a_r3, vertices, indices);
+            emit_support_quad_exact(m_l, v_r[2], v_r[3], b_l3, vertices, indices);
+            emit_support_quad_exact(v_l[2], m_r, b_r3, v_l[3], vertices, indices);
+
+            // Flange walls (Tier 3 -> Tier 4)
+            emit_support_quad_exact(u_l[3], a_l3, a_l4, u_l[4], vertices, indices);
+            emit_support_quad_exact(a_r3, u_r[3], u_r[4], a_r4, vertices, indices);
+            emit_support_quad_exact(b_l3, v_r[3], v_r[4], b_l4, vertices, indices);
+            emit_support_quad_exact(v_l[3], b_r3, b_r4, v_l[4], vertices, indices);
+
+            // Two sloped triangular inner ramp walls meeting at the apex m_l -- m_r
+            emit_support_quad_exact(m_l, m_r, a_r3, a_l3, vertices, indices);
+            emit_support_quad_exact(a_l3, a_r3, a_r4, a_l4, vertices, indices);
+            emit_support_quad_exact(m_r, m_l, b_l3, b_r3, vertices, indices);
+            emit_support_quad_exact(b_r3, b_l3, b_l4, b_r4, vertices, indices);
 
             // Bottom flange quads for left and right pillars (Tier 4, -Y)
-            emit_support_quad_exact(u_r[4], u_l[4], a_l[2], a_r[2], vertices, indices);
-            emit_support_quad_exact(b_r[2], b_l[2], v_r[4], v_l[4], vertices, indices);
-
-            // Vent archway ceiling (Tier 2, -Y downward)
-            emit_support_quad_exact(a_r[0], a_l[0], b_l[0], b_r[0], vertices, indices);
+            emit_support_quad_exact(u_r[4], u_l[4], a_l4, a_r4, vertices, indices);
+            emit_support_quad_exact(b_r4, b_l4, v_r[4], v_l[4], vertices, indices);
         }
     }
 
