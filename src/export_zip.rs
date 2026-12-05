@@ -3,7 +3,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::mesh_gen::build_dice_mesh;
-use crate::model::{DiceConfig, DiceType};
+use crate::model::DiceConfig;
 use crate::step::to_step;
 use crate::stl::to_ascii_stl;
 use crate::supports::build_supported_dice_mesh;
@@ -81,8 +81,12 @@ pub fn build_dice_set_zip(
         .unix_permissions(0o644);
 
     for (cfg, font_bytes) in selected_configs {
-        let base_name = if cfg.dice_type == DiceType::DX {
-            format!("dicecraft_dx_{}", cfg.dx_sides)
+        let base_name = if cfg.dice_type.is_variable_sides() {
+            format!(
+                "dicecraft_{}_{}",
+                cfg.dice_type.label().to_lowercase().replace('-', "_"),
+                cfg.dice_type.sanitize_sides(cfg.dx_sides)
+            )
         } else {
             format!(
                 "dicecraft_{}",

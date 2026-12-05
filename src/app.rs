@@ -331,8 +331,12 @@ impl DiceCraftApp {
 
     fn active_file_stem(&self) -> String {
         let cfg = self.active_config();
-        if cfg.dice_type == DiceType::DX {
-            format!("dicecraft_dx_{}", cfg.dx_sides)
+        if cfg.dice_type.is_variable_sides() {
+            format!(
+                "dicecraft_{}_{}",
+                cfg.dice_type.label().to_lowercase().replace('-', "_"),
+                cfg.dice_type.sanitize_sides(cfg.dx_sides)
+            )
         } else {
             format!(
                 "dicecraft_{}",
@@ -621,6 +625,27 @@ impl eframe::App for DiceCraftApp {
                             "https://github.com/NonchalantWombat/dicecraft",
                         ));
                     }
+
+                    let dw_btn = egui::Button::new(
+                        egui::RichText::new("DungeonWalls")
+                            .color(egui::Color32::WHITE)
+                            .strong()
+                            .size(14.0),
+                    )
+                    .fill(egui::Color32::from_rgb(0x3B, 0x35, 0x61))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgb(0x7C, 0x72, 0xA8),
+                    ))
+                    .rounding(egui::Rounding::same(6.0))
+                    .min_size(egui::vec2(118.0, 32.0));
+                    if ui
+                        .add(dw_btn)
+                        .on_hover_text("Visit DungeonWalls.studio")
+                        .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab("https://DungeonWalls.studio"));
+                    }
                 });
             });
             ui.add_space(2.0);
@@ -666,12 +691,12 @@ impl eframe::App for DiceCraftApp {
                             for (idx, dt) in DiceType::ALL.into_iter().enumerate() {
                                 let checked = self.export_selected.entry(dt).or_insert(false);
                                 let is_saved = self.saved_types.contains(&dt);
-                                let text = if dt == DiceType::DX {
-                                    let sides = self.configs[&dt].dx_sides;
+                                let text = if dt.is_variable_sides() {
+                                    let sides = dt.sanitize_sides(self.configs[&dt].dx_sides);
                                     if is_saved {
-                                        format!("DX ({sides} faces) [Saved]")
+                                        format!("{} ({sides} faces) [Saved]", dt.label())
                                     } else {
-                                        format!("DX ({sides} faces)")
+                                        format!("{} ({sides} faces)", dt.label())
                                     }
                                 } else if is_saved {
                                     format!("{} [Saved]", dt.label())
@@ -737,10 +762,18 @@ impl eframe::App for DiceCraftApp {
                 ui.label(&self.status_message);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let cfg = self.active_config();
-                    let type_text = if cfg.dice_type == DiceType::DX {
-                        format!("DX ({}-sided Trapezohedron)", cfg.dx_sides)
-                    } else {
-                        cfg.dice_type.full_name().to_string()
+                    let type_text = match cfg.dice_type {
+                        DiceType::DX => format!("DX ({}-sided Trapezohedron)", cfg.dx_sides),
+                        DiceType::CrystalDX => {
+                            format!("Crystal DX ({}-sided Prism)", cfg.dx_sides)
+                        }
+                        DiceType::TopDX => {
+                            format!("Top DX ({}-sided Asymmetric Bipyramid)", cfg.dx_sides)
+                        }
+                        DiceType::GyroDX => {
+                            format!("Gyro DX ({}-sided Crystal-Trapezohedron)", cfg.dx_sides)
+                        }
+                        _ => cfg.dice_type.full_name().to_string(),
                     };
                     ui.label(format!(
                         "{type_text}  |  {} triangles  |  {} vertices",
@@ -909,6 +942,150 @@ impl eframe::App for DiceCraftApp {
                                     modified = true;
                                 }
                             }
+                            DiceType::CrystalDX => {
+                                ui.label("Number of Side Faces (3–100)");
+                                let mut sides = cfg.dx_sides;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut sides, 3..=100)
+                                            .step_by(1.0)
+                                            .suffix(" faces"),
+                                    )
+                                    .changed()
+                                {
+                                    cfg.set_dx_sides(sides);
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Width / Diameter (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 10.0..=80.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Body Face Length (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 6.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Tip Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.crystal_tip_mm, 1.5..=25.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                            DiceType::TopDX => {
+                                ui.label("Number of Top Faces (3–100)");
+                                let mut sides = cfg.dx_sides;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut sides, 3..=100)
+                                            .step_by(1.0)
+                                            .suffix(" faces"),
+                                    )
+                                    .changed()
+                                {
+                                    cfg.set_dx_sides(sides);
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Width / Diameter (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 10.0..=80.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Top Half Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 4.0..=40.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Bottom Half Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.crystal_tip_mm, 4.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                            DiceType::GyroDX => {
+                                ui.label("Number of Belt Faces (even, 6–100)");
+                                let mut sides = cfg.dx_sides;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut sides, 6..=100)
+                                            .step_by(2.0)
+                                            .suffix(" faces"),
+                                    )
+                                    .changed()
+                                {
+                                    cfg.set_dx_sides(sides);
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Width / Diameter (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 10.0..=80.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Body Belt Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, 6.0..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Tip Height (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.crystal_tip_mm, 1.5..=25.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
                             _ => {
                                 ui.label("Size (mm)");
                                 if ui
@@ -1050,6 +1227,17 @@ impl eframe::App for DiceCraftApp {
                                 modified = true;
                             }
                         });
+
+                        if active_type == DiceType::D6
+                            && ui
+                                .checkbox(&mut cfg.d6_pips, "Use Pips (Dots)")
+                                .on_hover_text(
+                                    "Render traditional dice pips (dots) instead of numbers on faces 1–6",
+                                )
+                                .changed()
+                        {
+                            modified = true;
+                        }
 
                         if ui
                             .checkbox(&mut cfg.underline_6_9, "Underline 6 and 9")

@@ -603,4 +603,95 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn d6_pips_mode_generates_stl_step_and_blank_cleanly() {
+        let font = default_font_bytes();
+        for &fit in &[crate::model::GlyphFitMode::Standard, crate::model::GlyphFitMode::MaximizeToFace] {
+            for &mode in &[crate::model::EngraveMode::Engrave, crate::model::EngraveMode::Emboss] {
+                let mut cfg = DiceConfig::for_type(DiceType::D6);
+                cfg.d6_pips = true;
+                cfg.glyph_fit_mode = fit;
+                cfg.engrave_mode = mode;
+
+                let mesh = crate::mesh_gen::build_dice_mesh(&cfg, &font);
+                assert!(
+                    mesh.warnings.is_empty(),
+                    "unexpected D6 pips warnings: {:?}",
+                    mesh.warnings
+                );
+                let ink_tris = mesh
+                    .indices
+                    .chunks_exact(3)
+                    .filter(|t| mesh.vertices[t[0] as usize].is_ink > 0.5)
+                    .count();
+                assert!(ink_tris > 100, "expected pip geometry tris, got {ink_tris}");
+
+                let stl = crate::stl::to_ascii_stl(&mesh, "d6_pips");
+                assert!(stl.starts_with("solid d6_pips"));
+                let step = crate::step::to_step(&cfg, &font, "d6_pips");
+                assert!(step.contains("ADVANCED_FACE"));
+            }
+        }
+
+        let mut cfg = DiceConfig::for_type(DiceType::D6);
+        cfg.d6_pips = true;
+        let blank = cfg.as_blank();
+        assert!(!blank.d6_pips);
+        let blank_mesh = crate::mesh_gen::build_dice_mesh(&blank, &font);
+        assert_eq!(blank_mesh.indices.len() / 3, 12);
+    }
+
+    #[test]
+    fn new_dx_series_support_3_to_100_faces() {
+        let font = default_font_bytes();
+
+        for &dt in &[DiceType::CrystalDX, DiceType::TopDX] {
+            for sides in [3_u32, 7, 14, 100] {
+                let mut cfg = DiceConfig::for_type(dt);
+                cfg.set_dx_sides(sides);
+                if dt == DiceType::TopDX {
+                    cfg.height_mm = 9.0;
+                    cfg.crystal_tip_mm = 26.0;
+                }
+                assert_eq!(cfg.faces.len(), sides as usize);
+
+                let mesh = crate::mesh_gen::build_dice_mesh(&cfg, &font);
+                assert!(
+                    mesh.warnings.is_empty(),
+                    "{dt:?} ({sides}) warnings: {:?}",
+                    mesh.warnings
+                );
+                assert!(mesh.indices.len() >= 18);
+
+                let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+                let support_tris = supported
+                    .indices
+                    .chunks_exact(3)
+                    .filter(|t| supported.vertices[t[0] as usize].is_ink > 1.5)
+                    .count();
+                assert!(
+                    support_tris > 0,
+                    "{dt:?} ({sides}) should generate resin supports"
+                );
+            }
+        }
+
+        for sides in [6_u32, 14, 100] {
+            let mut cfg = DiceConfig::for_type(DiceType::GyroDX);
+            cfg.set_dx_sides(sides);
+            assert_eq!(cfg.faces.len(), sides as usize);
+
+            let mesh = crate::mesh_gen::build_dice_mesh(&cfg, &font);
+            assert!(
+                mesh.warnings.is_empty(),
+                "GyroDX ({sides}) warnings: {:?}",
+                mesh.warnings
+            );
+            assert!(mesh.indices.len() >= 36);
+
+            let step = crate::step::to_step(&cfg, &font, "gyro_dx");
+            assert!(step.contains("ADVANCED_FACE"));
+        }
+    }
 }

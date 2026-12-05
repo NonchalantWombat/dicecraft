@@ -13,10 +13,13 @@ pub enum DiceType {
     RhombicD12,
     D20,
     DX,
+    CrystalDX,
+    TopDX,
+    GyroDX,
 }
 
 impl DiceType {
-    pub const ALL: [DiceType; 11] = [
+    pub const ALL: [DiceType; 14] = [
         DiceType::D2,
         DiceType::D4,
         DiceType::CrystalD4,
@@ -28,6 +31,9 @@ impl DiceType {
         DiceType::RhombicD12,
         DiceType::D20,
         DiceType::DX,
+        DiceType::CrystalDX,
+        DiceType::TopDX,
+        DiceType::GyroDX,
     ];
 
     pub fn label(self) -> &'static str {
@@ -43,6 +49,9 @@ impl DiceType {
             DiceType::RhombicD12 => "R-D12",
             DiceType::D20 => "D20",
             DiceType::DX => "DX",
+            DiceType::CrystalDX => "C-DX",
+            DiceType::TopDX => "T-DX",
+            DiceType::GyroDX => "G-DX",
         }
     }
 
@@ -59,6 +68,24 @@ impl DiceType {
             DiceType::RhombicD12 => "Rhomboidal D12 (Rhombic Dodecahedron)",
             DiceType::D20 => "D20 (Icosahedron)",
             DiceType::DX => "DX (Custom Trapezohedron)",
+            DiceType::CrystalDX => "Crystal DX (N-Sided Prism)",
+            DiceType::TopDX => "Top DX (Asymmetric Bipyramid)",
+            DiceType::GyroDX => "Gyro DX (Crystal-Trapezohedron)",
+        }
+    }
+
+    pub fn is_variable_sides(self) -> bool {
+        matches!(
+            self,
+            DiceType::DX | DiceType::CrystalDX | DiceType::TopDX | DiceType::GyroDX
+        )
+    }
+
+    pub fn sanitize_sides(self, sides: u32) -> u32 {
+        match self {
+            DiceType::DX | DiceType::GyroDX => sanitize_dx_sides(sides),
+            DiceType::CrystalDX | DiceType::TopDX => sanitize_any_dx_sides(sides),
+            _ => sides,
         }
     }
 
@@ -72,7 +99,8 @@ impl DiceType {
             DiceType::D10 | DiceType::D100 => 10,
             DiceType::D12 | DiceType::RhombicD12 => 12,
             DiceType::D20 => 20,
-            DiceType::DX => sanitize_dx_sides(dx_sides) as usize,
+            DiceType::DX | DiceType::GyroDX => sanitize_dx_sides(dx_sides) as usize,
+            DiceType::CrystalDX | DiceType::TopDX => sanitize_any_dx_sides(dx_sides) as usize,
         }
     }
 
@@ -86,7 +114,7 @@ impl DiceType {
             DiceType::D10 | DiceType::D100 => 18.0,
             DiceType::D12 | DiceType::RhombicD12 => 18.0,
             DiceType::D20 => 20.0,
-            DiceType::DX => 22.0,
+            DiceType::DX | DiceType::CrystalDX | DiceType::TopDX | DiceType::GyroDX => 22.0,
         }
     }
 
@@ -97,7 +125,18 @@ impl DiceType {
             DiceType::D10 | DiceType::D100 => 18.5,
             DiceType::RhombicD12 => 18.0,
             DiceType::DX => 22.0,
+            DiceType::CrystalDX => 16.0,
+            DiceType::TopDX => 11.0,
+            DiceType::GyroDX => 12.0,
             _ => self.default_size_mm(),
+        }
+    }
+
+    pub fn default_crystal_tip_mm(self) -> f32 {
+        match self {
+            DiceType::TopDX => 18.0,
+            DiceType::GyroDX => 6.0,
+            _ => default_crystal_tip_mm(),
         }
     }
 
@@ -141,7 +180,7 @@ impl DiceType {
             .into_iter()
             .map(String::from)
             .collect(),
-            DiceType::DX => {
+            DiceType::DX | DiceType::GyroDX => {
                 let total = sanitize_dx_sides(dx_sides);
                 let half = total / 2;
                 let mut labels = Vec::with_capacity(total as usize);
@@ -156,6 +195,10 @@ impl DiceType {
                 }
                 labels
             }
+            DiceType::CrystalDX | DiceType::TopDX => {
+                let total = sanitize_any_dx_sides(dx_sides);
+                (1..=total).map(|i| i.to_string()).collect()
+            }
         }
     }
 }
@@ -164,6 +207,11 @@ impl DiceType {
 pub fn sanitize_dx_sides(sides: u32) -> u32 {
     let clamped = sides.clamp(6, 100);
     (clamped / 2) * 2
+}
+
+/// Clamp `sides` to any integer in `3..=100`.
+pub fn sanitize_any_dx_sides(sides: u32) -> u32 {
+    sides.clamp(3, 100)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +316,9 @@ pub struct DiceConfig {
     pub glyph_fit_mode: GlyphFitMode,
     /// Add an underline bar under "6" and "9".
     pub underline_6_9: bool,
+    /// Render traditional circular pips (dots) instead of numbers on D6 faces.
+    #[serde(default)]
+    pub d6_pips: bool,
     /// Curve flattening tolerance (smaller = smoother curves; default = 0.001).
     #[serde(default = "default_curve_tolerance")]
     pub curve_tolerance: f32,
@@ -338,7 +389,7 @@ impl DiceConfig {
             dice_type,
             size_mm: dice_type.default_size_mm(),
             height_mm: dice_type.default_height_mm(),
-            crystal_tip_mm: default_crystal_tip_mm(),
+            crystal_tip_mm: dice_type.default_crystal_tip_mm(),
             dx_sides,
             coin_thickness_mm: default_coin_thickness(),
             coin_outline_svg: None,
@@ -351,6 +402,7 @@ impl DiceConfig {
             glyph_scale: 0.72,
             glyph_fit_mode: GlyphFitMode::Standard,
             underline_6_9: true,
+            d6_pips: false,
             curve_tolerance: DEFAULT_CURVE_TOLERANCE,
             body_color: [0.18, 0.34, 0.56],
             ink_color: [0.95, 0.85, 0.45],
@@ -364,6 +416,7 @@ impl DiceConfig {
             self.dice_type = dice_type;
             self.size_mm = dice_type.default_size_mm();
             self.height_mm = dice_type.default_height_mm();
+            self.crystal_tip_mm = dice_type.default_crystal_tip_mm();
             self.faces = dice_type
                 .default_labels(self.dx_sides)
                 .into_iter()
@@ -372,13 +425,16 @@ impl DiceConfig {
         }
     }
 
-    /// Update `dx_sides` (clamped to even `6..=100`) and rebuild the DX face list cleanly.
+    /// Update `dx_sides` (clamped for the active variable-sided die type) and rebuild the face list cleanly.
     pub fn set_dx_sides(&mut self, sides: u32) {
-        let clean = sanitize_dx_sides(sides);
-        if self.dx_sides != clean || (self.dice_type == DiceType::DX && self.faces.len() != clean as usize) {
+        let clean = self.dice_type.sanitize_sides(sides);
+        if self.dx_sides != clean
+            || (self.dice_type.is_variable_sides() && self.faces.len() != clean as usize)
+        {
             self.dx_sides = clean;
-            if self.dice_type == DiceType::DX {
-                self.faces = DiceType::DX
+            if self.dice_type.is_variable_sides() {
+                self.faces = self
+                    .dice_type
                     .default_labels(clean)
                     .into_iter()
                     .map(FaceConfig::new)
@@ -391,6 +447,7 @@ impl DiceConfig {
     /// preserving the exact shape, scale, dimensions, chamfer, fillet, and coin outline.
     pub fn as_blank(&self) -> Self {
         let mut blank = self.clone();
+        blank.d6_pips = false;
         for face in &mut blank.faces {
             face.text.clear();
             face.custom_svg = None;

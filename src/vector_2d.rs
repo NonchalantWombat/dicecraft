@@ -119,6 +119,40 @@ pub fn svg_to_contours(svg_source: &str, tolerance: f32) -> Result<Vec<Contour>,
     Ok(normalize_contours(raw_contours))
 }
 
+/// Generate traditional circular D6 pip (dot) contours for values `1..=6`,
+/// centered in the canonical `[-0.5, 0.5]` glyph box so all faces have uniform pip radii.
+pub fn d6_pips_to_contours(value: u8, tolerance: f32) -> Vec<Contour> {
+    let d: f32 = 0.31;
+    let r: f32 = 0.11;
+    let centers: &[(f32, f32)] = match value {
+        1 => &[(0.0, 0.0)],
+        2 => &[(-d, d), (d, -d)],
+        3 => &[(-d, d), (0.0, 0.0), (d, -d)],
+        4 => &[(-d, d), (d, d), (-d, -d), (d, -d)],
+        5 => &[(-d, d), (d, d), (0.0, 0.0), (-d, -d), (d, -d)],
+        6 => &[(-d, d), (d, d), (-d, 0.0), (d, 0.0), (-d, -d), (d, -d)],
+        _ => &[],
+    };
+    if centers.is_empty() {
+        return Vec::new();
+    }
+
+    let tol = tolerance.clamp(0.00005, 0.02);
+    let segs = ((std::f32::consts::PI / (2.0 * tol / r).sqrt()).ceil() as usize).clamp(16, 96);
+
+    centers
+        .iter()
+        .map(|&(cx, cy)| {
+            (0..segs)
+                .map(|i| {
+                    let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                    Vec2::new(cx + r * a.cos(), cy + r * a.sin())
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn collect_usvg_group(group: &usvg::Group, tolerance: f32, out: &mut Vec<Contour>) {
     for node in group.children() {
         match node {

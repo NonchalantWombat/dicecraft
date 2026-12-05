@@ -11,8 +11,8 @@ use crate::polyhedra::{
     generate_polyhedron_solid, FilletCorner, FilletEdge, PolyhedronFace,
 };
 use crate::vector_2d::{
-    clip_polygon_to_convex, normalize_winding_by_nesting, signed_area, svg_to_contours,
-    text_to_contours, text_to_contours_with_extent, Contour,
+    clip_polygon_to_convex, d6_pips_to_contours, normalize_winding_by_nesting, signed_area,
+    svg_to_contours, text_to_contours, text_to_contours_with_extent, Contour,
 };
 
 #[repr(C)]
@@ -490,6 +490,41 @@ fn extract_raw_glyph_contours(
                 Vec::new()
             }
         }
+    } else if config.dice_type == DiceType::D6 && config.d6_pips {
+        let trimmed = face_cfg.text.trim();
+        if trimmed.is_empty() {
+            Vec::new()
+        } else if let Ok(v) = trimmed.parse::<u8>() {
+            if (1..=6).contains(&v) {
+                d6_pips_to_contours(v, config.curve_tolerance)
+            } else {
+                match text_to_contours(
+                    &face_cfg.text,
+                    font_bytes,
+                    config.underline_6_9,
+                    config.curve_tolerance,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        warnings.push(format!("Face {}: {e}", label_idx + 1));
+                        Vec::new()
+                    }
+                }
+            }
+        } else {
+            match text_to_contours(
+                &face_cfg.text,
+                font_bytes,
+                config.underline_6_9,
+                config.curve_tolerance,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    warnings.push(format!("Face {}: {e}", label_idx + 1));
+                    Vec::new()
+                }
+            }
+        }
     } else {
         match text_to_contours(
             &face_cfg.text,
@@ -538,12 +573,31 @@ pub(crate) fn extract_face_glyph_contours(
     // Inset the convex face polygon slightly (94%) so engravings never pierce outer edges.
     let clip_poly: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.94).collect();
 
+    let is_d6_pips = config.dice_type == DiceType::D6
+        && config.d6_pips
+        && face_cfg.custom_svg.is_none()
+        && face_cfg
+            .text
+            .trim()
+            .parse::<u8>()
+            .map_or(false, |v| (1..=6).contains(&v));
+
     let target_size = match config.glyph_fit_mode {
         GlyphFitMode::Standard => face.inradius * 2.0 * config.glyph_scale * face_cfg.scale,
         GlyphFitMode::MaximizeToFace => {
             // Leave a clean 14% border margin inside the actual face polygon shape.
             let safe_poly: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.86).collect();
-            let fit = max_fit_scale_in_convex(&rotated, offset, &safe_poly);
+            let fit = if is_d6_pips {
+                let ref_box = vec![vec![
+                    Vec2::new(-0.42, -0.42),
+                    Vec2::new(0.42, -0.42),
+                    Vec2::new(0.42, 0.42),
+                    Vec2::new(-0.42, 0.42),
+                ]];
+                max_fit_scale_in_convex(&ref_box, offset, &safe_poly)
+            } else {
+                max_fit_scale_in_convex(&rotated, offset, &safe_poly)
+            };
             fit * face_cfg.scale
         }
     };

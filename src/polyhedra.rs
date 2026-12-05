@@ -2,7 +2,7 @@ use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
-use crate::model::{sanitize_dx_sides, DiceConfig, DiceType};
+use crate::model::{sanitize_any_dx_sides, sanitize_dx_sides, DiceConfig, DiceType};
 
 /// A half-space plane `normal · x <= dist` defining a face of a convex polyhedron.
 #[derive(Debug, Clone)]
@@ -288,6 +288,16 @@ fn base_planes(config: &DiceConfig) -> Vec<HalfSpacePlane> {
             let n_half = (sanitize_dx_sides(config.dx_sides) / 2) as usize;
             planes_trapezohedron(n_half, size_mm, height_mm)
         }
+        DiceType::CrystalDX => {
+            planes_crystal_dx(config.dx_sides, size_mm, height_mm, config.crystal_tip_mm)
+        }
+        DiceType::TopDX => {
+            planes_top_dx(config.dx_sides, size_mm, height_mm, config.crystal_tip_mm)
+        }
+        DiceType::GyroDX => {
+            let n_half = (sanitize_dx_sides(config.dx_sides) / 2) as usize;
+            planes_gyro_dx(n_half, size_mm, height_mm, config.crystal_tip_mm)
+        }
     }
 }
 
@@ -467,6 +477,173 @@ fn planes_trapezohedron(n_half: usize, width_mm: f32, height_mm: f32) -> Vec<Hal
             Some((bot - center).normalize()),
         ));
     }
+    planes
+}
+
+fn planes_crystal_dx(
+    sides: u32,
+    width_mm: f32,
+    body_length_mm: f32,
+    tip_height_mm: f32,
+) -> Vec<HalfSpacePlane> {
+    // Elongated n-sided prism (n numbered rectangular side faces) capped by two n-sided pyramids.
+    let n = sanitize_any_dx_sides(sides) as usize;
+    let r_in = width_mm.max(4.0) * 0.5;
+    let body_half_y = body_length_mm.max(4.0) * 0.5;
+    let apex_y = body_half_y + tip_height_mm.max(1.0);
+    let alpha = PI / (n as f32);
+    let r_circ = r_in / alpha.cos();
+
+    let mut planes = Vec::with_capacity(n * 3);
+
+    // n numbered vertical side faces
+    for i in 0..n {
+        let theta = (i as f32) * (2.0 * PI / (n as f32));
+        planes.push(HalfSpacePlane {
+            normal: Vec3::new(theta.cos(), 0.0, theta.sin()),
+            dist: r_in,
+            label_index: Some(i),
+            preferred_up: Some(Vec3::Y),
+        });
+    }
+
+    // Top and bottom n-sided pyramid cap triangles (unnumbered)
+    let top_apex = Vec3::new(0.0, apex_y, 0.0);
+    let bot_apex = Vec3::new(0.0, -apex_y, 0.0);
+    let mut top_ring = Vec::with_capacity(n);
+    let mut bot_ring = Vec::with_capacity(n);
+    for k in 0..n {
+        let angle = (k as f32) * (2.0 * PI / (n as f32)) - alpha;
+        let x = r_circ * angle.cos();
+        let z = r_circ * angle.sin();
+        top_ring.push(Vec3::new(x, body_half_y, z));
+        bot_ring.push(Vec3::new(x, -body_half_y, z));
+    }
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        planes.push(plane_from_verts(
+            &[top_apex, top_ring[i], top_ring[j]],
+            None,
+            None,
+        ));
+        planes.push(plane_from_verts(
+            &[bot_apex, bot_ring[j], bot_ring[i]],
+            None,
+            None,
+        ));
+    }
+
+    planes
+}
+
+fn planes_top_dx(
+    sides: u32,
+    width_mm: f32,
+    top_height_mm: f32,
+    bot_height_mm: f32,
+) -> Vec<HalfSpacePlane> {
+    // Asymmetric n-gonal bipyramid ("spinning top"):
+    // n numbered triangular faces on top (+Y), n unnumbered triangular faces on bottom (-Y)
+    // with independently scalable top and bottom heights.
+    let n = sanitize_any_dx_sides(sides) as usize;
+    let r = width_mm.max(4.0) * 0.5;
+    let top_h = top_height_mm.max(2.0);
+    let bot_h = bot_height_mm.max(2.0);
+
+    let top_apex = Vec3::new(0.0, top_h, 0.0);
+    let bot_apex = Vec3::new(0.0, -bot_h, 0.0);
+    let mut ring = Vec::with_capacity(n);
+    for i in 0..n {
+        let angle = (i as f32) * (2.0 * PI / (n as f32));
+        ring.push(Vec3::new(r * angle.cos(), 0.0, r * angle.sin()));
+    }
+
+    let mut planes = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let v0 = ring[i];
+        let v1 = ring[j];
+        let edge_mid = (v0 + v1) * 0.5;
+        planes.push(plane_from_verts(
+            &[top_apex, v0, v1],
+            Some(i),
+            Some((top_apex - edge_mid).normalize()),
+        ));
+        planes.push(plane_from_verts(&[bot_apex, v1, v0], None, None));
+    }
+
+    planes
+}
+
+fn planes_gyro_dx(
+    n_half: usize,
+    width_mm: f32,
+    body_length_mm: f32,
+    tip_height_mm: f32,
+) -> Vec<HalfSpacePlane> {
+    // Gyroelongated m-gonal bipyramid (fusion of Crystal D4 and DX):
+    // Middle antiprism belt of 2*m alternating numbered triangular faces,
+    // capped by unnumbered m-sided pyramids on top and bottom.
+    let m = n_half.clamp(3, 50);
+    let alpha = PI / (m as f32);
+    let cos_a = alpha.cos();
+    let r = width_mm.max(4.0) * 0.5;
+    let body_half_y = body_length_mm.max(4.0) * 0.5;
+
+    // Enforce strict convexity so the pyramid caps never bevel away the alternating belt faces.
+    let max_convex_tip = (2.0 * body_half_y * cos_a / (1.0 - cos_a).max(1e-5)).max(1.5);
+    let tip_h = tip_height_mm.max(1.0).min(max_convex_tip * 0.85);
+    let apex_y = body_half_y + tip_h;
+
+    let mut upper = Vec::with_capacity(m);
+    let mut lower = Vec::with_capacity(m);
+    for i in 0..m {
+        let a_up = (i as f32) * (2.0 * PI / (m as f32));
+        upper.push(Vec3::new(r * a_up.cos(), body_half_y, r * a_up.sin()));
+        let a_lo = a_up + alpha;
+        lower.push(Vec3::new(r * a_lo.cos(), -body_half_y, r * a_lo.sin()));
+    }
+
+    let mut planes = Vec::with_capacity(m * 4);
+
+    // Downward-pointing belt triangles: faces 0..m (labels 1, 3, ..., 2m-1)
+    for i in 0..m {
+        let u0 = upper[i];
+        let u1 = upper[(i + 1) % m];
+        let l0 = lower[i];
+        let top_mid = (u0 + u1) * 0.5;
+        planes.push(plane_from_verts(
+            &[u0, u1, l0],
+            Some(i),
+            Some((top_mid - l0).normalize()),
+        ));
+    }
+
+    // Upward-pointing belt triangles: faces m..2m (opposite-paired labels 2m, 2m-2, ..., 2)
+    let opp_shift = m / 2;
+    for i in 0..m {
+        let j = (i + opp_shift) % m;
+        let l0 = lower[j];
+        let l1 = lower[(j + 1) % m];
+        let u1 = upper[(j + 1) % m];
+        let bot_mid = (l0 + l1) * 0.5;
+        planes.push(plane_from_verts(
+            &[l0, l1, u1],
+            Some(m + i),
+            Some((u1 - bot_mid).normalize()),
+        ));
+    }
+
+    // Top and bottom unnumbered m-sided pyramid caps
+    let top_apex = Vec3::new(0.0, apex_y, 0.0);
+    let bot_apex = Vec3::new(0.0, -apex_y, 0.0);
+    for i in 0..m {
+        let j = (i + 1) % m;
+        planes.push(plane_from_verts(&[top_apex, upper[i], upper[j]], None, None));
+        planes.push(plane_from_verts(&[bot_apex, lower[j], lower[i]], None, None));
+    }
+
     planes
 }
 
