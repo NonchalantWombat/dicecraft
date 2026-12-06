@@ -694,4 +694,125 @@ mod tests {
             assert!(step.contains("ADVANCED_FACE"));
         }
     }
+
+    #[test]
+    fn d4_default_apex_mode_and_single_number_toggle_work() {
+        let font = default_font_bytes();
+        let default_cfg = DiceConfig::for_type(DiceType::D4);
+        assert!(
+            !default_cfg.d4_single_number,
+            "D4 should default to top-read 3-corner apex mode"
+        );
+
+        let count_ink_tris = |m: &crate::mesh_gen::DiceMesh| -> usize {
+            m.indices
+                .chunks_exact(3)
+                .filter(|t| m.vertices[t[0] as usize].is_ink > 0.5)
+                .count()
+        };
+
+        let apex_mesh = crate::mesh_gen::build_dice_mesh(&default_cfg, &font);
+        assert!(apex_mesh.warnings.is_empty());
+        let apex_ink = count_ink_tris(&apex_mesh);
+
+        let mut single_cfg = default_cfg.clone();
+        single_cfg.d4_single_number = true;
+        let single_mesh = crate::mesh_gen::build_dice_mesh(&single_cfg, &font);
+        assert!(single_mesh.warnings.is_empty());
+        let single_ink = count_ink_tris(&single_mesh);
+
+        assert!(
+            apex_ink > single_ink * 2,
+            "expected 3-corner D4 ink tris ({apex_ink}) > 2x single-number ({single_ink})"
+        );
+
+        // Verify each of the 4 faces receives glyph contours in all 3 corner Voronoi sectors.
+        let solid = crate::polyhedra::generate_polyhedron_solid(&default_cfg);
+        let mut warnings = Vec::new();
+        for face in &solid.faces {
+            let idx = face.label_index.expect("D4 face should have label_index");
+            let contours = crate::mesh_gen::extract_face_glyph_contours(
+                face,
+                idx,
+                &default_cfg.faces[idx],
+                &default_cfg,
+                &font,
+                &mut warnings,
+            );
+            assert!(warnings.is_empty());
+
+            let corner_dirs: Vec<glam::Vec2> = crate::polyhedra::D4_VERTEX_DIRS
+                .iter()
+                .filter(|v| v.dot(face.normal) > 0.0)
+                .map(|v| glam::Vec2::new(v.dot(face.tangent_u), v.dot(face.tangent_v)).normalize())
+                .collect();
+            assert_eq!(corner_dirs.len(), 3);
+
+            for (ci, &dir_k) in corner_dirs.iter().enumerate() {
+                let has_corner_contour = contours.iter().any(|c| {
+                    let centroid = c.iter().copied().sum::<glam::Vec2>() / (c.len() as f32);
+                    let best = corner_dirs
+                        .iter()
+                        .enumerate()
+                        .max_by(|(_, a), (_, b)| {
+                            centroid
+                                .dot(**a)
+                                .partial_cmp(&centroid.dot(**b))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|(j, _)| j);
+                    best == Some(ci) && centroid.dot(dir_k) > 0.0
+                });
+                assert!(
+                    has_corner_contour,
+                    "face {idx} missing contour near corner {ci}"
+                );
+            }
+        }
+
+        // Sharp, chamfered, filleted, MaximizeToFace, and Emboss variants all succeed cleanly.
+        for &(chamfer, fillet, fit, mode) in &[
+            (
+                0.0_f32,
+                0.0_f32,
+                crate::model::GlyphFitMode::Standard,
+                crate::model::EngraveMode::Engrave,
+            ),
+            (
+                1.5,
+                0.0,
+                crate::model::GlyphFitMode::Standard,
+                crate::model::EngraveMode::Engrave,
+            ),
+            (
+                0.0,
+                0.8,
+                crate::model::GlyphFitMode::MaximizeToFace,
+                crate::model::EngraveMode::Emboss,
+            ),
+        ] {
+            let mut cfg = default_cfg.clone();
+            cfg.chamfer_mm = chamfer;
+            cfg.fillet_radius_mm = fillet;
+            cfg.glyph_fit_mode = fit;
+            cfg.engrave_mode = mode;
+
+            let m = crate::mesh_gen::build_dice_mesh(&cfg, &font);
+            assert!(m.warnings.is_empty(), "warnings: {:?}", m.warnings);
+            assert!(crate::stl::to_ascii_stl(&m, "d4").starts_with("solid d4"));
+            assert!(crate::step::to_step(&cfg, &font, "d4").contains("ADVANCED_FACE"));
+
+            let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+            assert!(
+                supported
+                    .indices
+                    .chunks_exact(3)
+                    .any(|t| supported.vertices[t[0] as usize].is_ink > 1.5),
+                "expected supports for D4"
+            );
+        }
+
+        let blank_mesh = crate::mesh_gen::build_dice_mesh(&default_cfg.as_blank(), &font);
+        assert_eq!(blank_mesh.indices.len() / 3, 4);
+    }
 }

@@ -12,6 +12,7 @@ use crate::model::{
     curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType, EngraveMode,
     GlyphFitMode, DEFAULT_CURVE_TOLERANCE,
 };
+use crate::polyhedra::D4_VERTEX_DIRS;
 use crate::step::to_step;
 use crate::stl::to_ascii_stl;
 use crate::supports::build_supported_dice_mesh;
@@ -1228,6 +1229,17 @@ impl eframe::App for DiceCraftApp {
                             }
                         });
 
+                        if active_type == DiceType::D4
+                            && ui
+                                .checkbox(&mut cfg.d4_single_number, "Single Number per Face")
+                                .on_hover_text(
+                                    "Place 1 centered number per face instead of the standard 3 corner numbers near each point",
+                                )
+                                .changed()
+                        {
+                            modified = true;
+                        }
+
                         if active_type == DiceType::D6
                             && ui
                                 .checkbox(&mut cfg.d6_pips, "Use Pips (Dots)")
@@ -1475,10 +1487,15 @@ impl eframe::App for DiceCraftApp {
                                             val_color,
                                         );
 
+                                        let is_d4_apex = self.active_type == DiceType::D4
+                                            && !self.active_config().d4_single_number;
                                         if resp.clicked() {
                                             self.selected_face = i;
                                             if self.auto_focus_face {
-                                                if let Some(pf) = self.mesh.faces.get(i) {
+                                                if is_d4_apex && i < D4_VERTEX_DIRS.len() {
+                                                    self.camera
+                                                        .focus_normal(D4_VERTEX_DIRS[i].normalize());
+                                                } else if let Some(pf) = self.mesh.faces.get(i) {
                                                     self.camera.focus_normal(pf.normal);
                                                 }
                                             }
@@ -1495,13 +1512,19 @@ impl eframe::App for DiceCraftApp {
                 ui.separator();
 
                 let face_idx = self.selected_face;
+                let is_d4_apex =
+                    self.active_type == DiceType::D4 && !self.active_config().d4_single_number;
                 let mut load_svg_clicked = false;
                 let mut focus_clicked = false;
                 let mut face_modified = false;
 
                 if let Some(face_cfg) = self.active_config_mut().faces.get_mut(face_idx) {
                     ui.horizontal(|ui| {
-                        ui.strong(format!("Face {}", face_idx + 1));
+                        if is_d4_apex {
+                            ui.strong(format!("Point {}", face_idx + 1));
+                        } else {
+                            ui.strong(format!("Face {}", face_idx + 1));
+                        }
                         if ui.small_button("Focus Camera").clicked() {
                             focus_clicked = true;
                         }
@@ -1584,7 +1607,10 @@ impl eframe::App for DiceCraftApp {
                     self.trigger_load_svg(face_idx);
                 }
                 if focus_clicked {
-                    if let Some(pf) = self.mesh.faces.get(face_idx) {
+                    if is_d4_apex && face_idx < D4_VERTEX_DIRS.len() {
+                        self.camera
+                            .focus_normal(D4_VERTEX_DIRS[face_idx].normalize());
+                    } else if let Some(pf) = self.mesh.faces.get(face_idx) {
                         self.camera.focus_normal(pf.normal);
                     }
                 }

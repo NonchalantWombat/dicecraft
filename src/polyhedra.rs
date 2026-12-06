@@ -320,14 +320,18 @@ fn plane_from_verts(
     }
 }
 
+/// Canonical 3D vertex directions of the standard D4 tetrahedron.
+/// Vertex `k` corresponds to roll value `config.faces[k]` ("1".."4").
+pub const D4_VERTEX_DIRS: [Vec3; 4] = [
+    Vec3::new(1.0, 1.0, 1.0),
+    Vec3::new(1.0, -1.0, -1.0),
+    Vec3::new(-1.0, 1.0, -1.0),
+    Vec3::new(-1.0, -1.0, 1.0),
+];
+
 fn planes_d4(size_mm: f32) -> Vec<HalfSpacePlane> {
     let scale = size_mm / (4.0 / 3.0_f32.sqrt());
-    let v = [
-        Vec3::new(1.0, 1.0, 1.0) * scale,
-        Vec3::new(1.0, -1.0, -1.0) * scale,
-        Vec3::new(-1.0, 1.0, -1.0) * scale,
-        Vec3::new(-1.0, -1.0, 1.0) * scale,
-    ];
+    let v = D4_VERTEX_DIRS.map(|d| d * scale);
     let tris = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
     tris.iter()
         .enumerate()

@@ -319,6 +319,9 @@ pub struct DiceConfig {
     /// Render traditional circular pips (dots) instead of numbers on D6 faces.
     #[serde(default)]
     pub d6_pips: bool,
+    /// Place 1 centered number per face on D4 instead of the default 3 corner numbers near each point.
+    #[serde(default)]
+    pub d4_single_number: bool,
     /// Curve flattening tolerance (smaller = smoother curves; default = 0.001).
     #[serde(default = "default_curve_tolerance")]
     pub curve_tolerance: f32,
@@ -403,6 +406,7 @@ impl DiceConfig {
             glyph_fit_mode: GlyphFitMode::Standard,
             underline_6_9: true,
             d6_pips: false,
+            d4_single_number: false,
             curve_tolerance: DEFAULT_CURVE_TOLERANCE,
             body_color: [0.18, 0.34, 0.56],
             ink_color: [0.95, 0.85, 0.45],

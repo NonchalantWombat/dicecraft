@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use crate::model::{DiceConfig, DiceType, EngraveMode, FaceConfig, GlyphFitMode};
 use crate::polyhedra::{
-    generate_polyhedron_solid, FilletCorner, FilletEdge, PolyhedronFace,
+    generate_polyhedron_solid, FilletCorner, FilletEdge, PolyhedronFace, D4_VERTEX_DIRS,
 };
 use crate::vector_2d::{
     clip_polygon_to_convex, d6_pips_to_contours, normalize_winding_by_nesting, signed_area,
@@ -549,6 +549,10 @@ pub(crate) fn extract_face_glyph_contours(
     font_bytes: &[u8],
     warnings: &mut Vec<String>,
 ) -> Vec<Contour> {
+    if config.dice_type == DiceType::D4 && !config.d4_single_number {
+        return extract_d4_apex_glyph_contours(face, config, font_bytes, warnings);
+    }
+
     let raw = extract_raw_glyph_contours(label_idx, face_cfg, config, font_bytes, warnings);
     if raw.is_empty() {
         return Vec::new();
@@ -659,6 +663,196 @@ fn max_fit_scale_in_convex(contours: &[Contour], offset: Vec2, safe_poly: &[Vec2
     } else {
         1.0
     }
+}
+
+/// Top-read D4 glyph layout: place the 3 rollable apex numbers near their respective corners
+/// on each triangular face so every upright point shows its rolled value on all 3 visible faces.
+fn extract_d4_apex_glyph_contours(
+    face: &PolyhedronFace,
+    config: &DiceConfig,
+    font_bytes: &[u8],
+    warnings: &mut Vec<String>,
+) -> Vec<Contour> {
+    let corners: Vec<(usize, Vec2)> = D4_VERTEX_DIRS
+        .iter()
+        .enumerate()
+        .filter(|&(_, v)| v.dot(face.normal) > 0.0)
+        .filter_map(|(k, &v)| {
+            let d = Vec2::new(v.dot(face.tangent_u), v.dot(face.tangent_v)).normalize_or_zero();
+            if d.length_squared() > 1e-4 {
+                Some((k, d))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if corners.is_empty() {
+        return Vec::new();
+    }
+
+    let outer_clip: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.94).collect();
+    let outer_safe: Vec<Vec2> = face.vertices_2d.iter().map(|&p| p * 0.90).collect();
+
+    let mut transformed: Vec<Contour> = Vec::new();
+
+    for &(k, dir_k) in &corners {
+        let Some(corner_cfg) = config.faces.get(k) else {
+            continue;
+        };
+        let raw = extract_raw_glyph_contours(k, corner_cfg, config, font_bytes, warnings);
+        if raw.is_empty() {
+            continue;
+        }
+
+        // Local glyph basis with +Y pointing toward apex `k` and +X pointing right.
+        let right_k = Vec2::new(dir_k.y, -dir_k.x);
+        let rot_rad = corner_cfg.rotation_deg.to_radians();
+        let (sin_r, cos_r) = rot_rad.sin_cos();
+
+        let oriented: Vec<Contour> = raw
+            .into_iter()
+            .map(|c| {
+                c.into_iter()
+                    .map(|p| {
+                        let rx = p.x * cos_r - p.y * sin_r;
+                        let ry = p.x * sin_r + p.y * cos_r;
+                        right_k * rx + dir_k * ry
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let ray_dist = ray_distance_in_convex(&outer_safe, dir_k);
+        let y_base = (0.28 * ray_dist).min(0.52 * face.inradius);
+        let sector_height = (ray_dist - y_base).max(0.1 * face.inradius);
+        let anchor_dist = y_base + sector_height * 0.34;
+        let offset_2d = right_k * (corner_cfg.offset_x * face.inradius * 0.5)
+            + dir_k * (corner_cfg.offset_y * face.inradius * 0.5);
+        let anchor = dir_k * anchor_dist + offset_2d;
+
+        // Build pairwise-disjoint Voronoi wedge polygons for corner `k`.
+        let mut sector_clip = outer_clip.clone();
+        let mut sector_safe = outer_safe.clone();
+        for &(j, dir_j) in &corners {
+            if j == k {
+                continue;
+            }
+            let sep = (dir_k - dir_j).normalize_or_zero();
+            if sep.length_squared() > 1e-4 {
+                sector_clip = clip_polygon_halfplane(&sector_clip, sep, 0.03 * face.inradius);
+                sector_safe = clip_polygon_halfplane(&sector_safe, sep, 0.06 * face.inradius);
+            }
+        }
+        sector_safe = clip_polygon_halfplane(&sector_safe, dir_k, y_base);
+
+        if sector_clip.len() < 3 {
+            continue;
+        }
+
+        let target_size = match config.glyph_fit_mode {
+            GlyphFitMode::Standard => {
+                (sector_height * (2.0 / 3.0)) * config.glyph_scale * corner_cfg.scale
+            }
+            GlyphFitMode::MaximizeToFace => {
+                if sector_safe.len() >= 3 {
+                    max_fit_scale_in_convex(&oriented, anchor, &sector_safe) * corner_cfg.scale
+                } else {
+                    (sector_height * (2.0 / 3.0)) * config.glyph_scale * corner_cfg.scale
+                }
+            }
+        };
+
+        for contour in oriented {
+            let pts: Vec<Vec2> = contour
+                .into_iter()
+                .map(|p| p * target_size + anchor)
+                .collect();
+
+            let clipped = clip_polygon_to_convex(&pts, &sector_clip);
+            if clipped.len() >= 3 && signed_area(&clipped).abs() > 1e-6 {
+                transformed.push(clipped);
+            }
+        }
+    }
+
+    normalize_winding_by_nesting(&mut transformed);
+    transformed
+}
+
+/// Ray distance from `(0, 0)` along unit direction `dir` to the boundary of CCW convex `poly_ccw`.
+fn ray_distance_in_convex(poly_ccw: &[Vec2], dir: Vec2) -> f32 {
+    let m = poly_ccw.len();
+    let mut min_t = f32::MAX;
+    for i in 0..m {
+        let a = poly_ccw[i];
+        let b = poly_ccw[(i + 1) % m];
+        let edge = b - a;
+        let len = edge.length();
+        if len < 1e-6 {
+            continue;
+        }
+        let n = Vec2::new(edge.y / len, -edge.x / len);
+        let denom = n.dot(dir);
+        if denom > 1e-6 {
+            let t = n.dot(a) / denom;
+            if t > 0.0 && t < min_t {
+                min_t = t;
+            }
+        }
+    }
+    if min_t.is_finite() {
+        min_t
+    } else {
+        1.0
+    }
+}
+
+/// Clip a 2D polygon against the single half-plane `p · normal >= min_dot`.
+fn clip_polygon_halfplane(poly: &[Vec2], normal: Vec2, min_dot: f32) -> Contour {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let mut output = Vec::with_capacity(poly.len() + 1);
+    let mut prev = *poly.last().unwrap();
+    let mut prev_d = prev.dot(normal) - min_dot;
+    let mut prev_in = prev_d >= 0.0;
+
+    for &curr in poly {
+        let curr_d = curr.dot(normal) - min_dot;
+        let curr_in = curr_d >= 0.0;
+        if curr_in != prev_in {
+            let denom = prev_d - curr_d;
+            let t = if denom.abs() > 1e-10 {
+                (prev_d / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            output.push(prev + (curr - prev) * t);
+        }
+        if curr_in {
+            output.push(curr);
+        }
+        prev = curr;
+        prev_d = curr_d;
+        prev_in = curr_in;
+    }
+
+    let mut cleaned: Vec<Vec2> = Vec::with_capacity(output.len());
+    for p in output {
+        if cleaned
+            .last()
+            .map_or(true, |last| last.distance_squared(p) > 1e-10)
+        {
+            cleaned.push(p);
+        }
+    }
+    if cleaned.len() >= 2
+        && cleaned.first().unwrap().distance_squared(*cleaned.last().unwrap()) < 1e-10
+    {
+        cleaned.pop();
+    }
+    cleaned
 }
 
 /// Compute the maximum uniform scale `s` such that `|s * p + offset| <= radius`.
