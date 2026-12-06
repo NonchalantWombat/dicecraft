@@ -2,28 +2,34 @@
 
 A lightweight, cross-platform **Rust** application for designing, customizing, and exporting 3D-printable polyhedral dice models. Runs natively on **Windows** and **Linux**, as well as **in-browser** via WebAssembly.
 
-![The DiceCraft UI with a D10 in view](assets/DiceCraft_Studio.png)
+![A selection of (some) of all the dice you can make with DiceCraft Studio!](assets/All_Dice.webp)
 
 ---
 
 ## Features
 
 - **Polyhedral & Custom Dice Types**:
-  - Standard tabletop polyhedra: **D4**, **D6**, **D8**, **D10**, **D% (D100)**, **D12**, and **D20**.
-  - Specialty shapes: **D2 (Coin)** with circular or custom SVG silhouette, **Crystal D4**, **Rhomboidal D12**, and **DX** (custom trapezohedron supporting any even face count from **6 to 100**).
+  - Standard tabletop polyhedra: **D4** (top-read 3-corner numbering by default, with a toggle for 1 centered number per face), **D6** (numerals or traditional **Pips / Dots**), **D8**, **D10**, **D% (D100)**, **D12**, and **D20**.
+  - Specialty shapes: **D2 (Coin)** (circular or custom SVG silhouette), **Crystal D4**, and **Rhomboidal D12**.
+  - Custom **DX Series**:
+    - **DX**: custom trapezohedron supporting any even face count from **6 to 100**.
+    - **Crystal DX (C-DX)**: elongated *n*-sided prism capped by *n*-sided pyramids (**3 to 100** faces).
+    - **Top DX (T-DX)**: asymmetric spinning-top bipyramid placing all **3 to 100** numbers on the upper half, with independently scalable top and bottom heights.
+    - **Gyro DX (G-DX)**: crystal–trapezohedron hybrid featuring **6 to 100** (even) alternating triangular belt faces closed by top and bottom pyramids.
 - **Dimensional Controls**:
-  - Uniform size scaling for regular polyhedra, plus independent width, height/length, thickness, and tip controls for non-regular dice (**D2**, **Crystal D4**, **D10/D%**, **Rhomboidal D12**, and **DX**).
+  - Uniform size scaling for regular polyhedra, plus independent width, height/length, thickness, and tip controls for non-regular dice (**D2**, **Crystal D4**, **D10/D%**, **Rhomboidal D12**, **DX**, **Crystal DX**, **Top DX**, and **Gyro DX**).
 - **Edge & Corner Shaping**:
   - **Vertex Chamfering**: Evenly truncates vertices toward the solid's centroid.
   - **Edge Filleting**: Rounds all edges and corners smoothly with configurable radius and segment smoothness.
 - **Typography & Custom SVG Support**:
   - Engrave (recessed) or emboss (raised) numerals using bundled or user-loaded `.ttf` / `.otf` fonts.
-  - Optional underline bars for `6` and `9`, plus an intuitive **Curve Detail** control.
-  - Per-face editing: customize text, scale, offset, rotation, or replace any individual face with a custom `.svg` file.
-- **Interactive 3D Viewport & Export**:
-  - Hardware-accelerated OpenGL / WebGL2 preview with orbit/zoom camera, face-focusing, studio lighting, and wireframe mode.
+  - **Standard** vs **Maximize to Face** scaling, **Equalize Font Sizes**, optional underline bars for `6` and `9`, and an intuitive **Curve Detail** control.
+  - Per-face / per-point editing: customize text, scale, offset, rotation, or replace any individual face with a custom `.svg` file.
+- **Interactive 3D Viewport, Themes & Export**:
+  - Hardware-accelerated OpenGL / WebGL2 preview with orbit/zoom camera, face/point focusing, studio lighting, and wireframe mode.
+  - **6 Curated Dark-Mode UI Themes** (*Slate Blue*, *Obsidian & Gold*, *Forest Moss*, *Crimson Keep*, *Amethyst Dusk*, and *Warm Espresso*) with automatic persistence.
   - Independent saved configurations per dice type so edits are retained when switching between dice.
-  - Export watertight **ASCII `.stl`** or **ISO 10303-21 `.step`** CAD solids in millimeter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
+  - Export watertight **ASCII `.stl`** or analytic **ISO 10303-21 `.step`** CAD solids in millimeter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
   - **Resin 3D-Printing Fin Supports**: Preview and export vertex-down **fin supports** with self-supporting triangular drainage vents and scale-independent wall/tip geometry.
   - **Blank Dice Bundling**: Optionally bundle matching unnumbered blank dice alongside exported sets.
   - Save and load `.json` presets (single die or full multi-dice set).
