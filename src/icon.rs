@@ -83,7 +83,7 @@ pub fn draw_polyhedral_icon(ui: &mut egui::Ui, size: f32, ui_theme: UiTheme) -> 
     // Highlighted center triangle outline
     painter.add(egui::Shape::closed_line(inner.to_vec(), inner_edge));
 
-    response.on_hover_text("DiceCraft v1.0 — 3D Polyhedral Dice Generator")
+    response.on_hover_text("DiceCraft v1.1 — 3D Polyhedral Dice Generator")
 }
 
 /// Generate a 64x64 RGBA window icon of the same polyhedral emblem for native OS taskbars.

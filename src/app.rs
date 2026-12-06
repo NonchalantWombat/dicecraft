@@ -140,7 +140,7 @@ impl DiceCraftApp {
             mesh: Arc::new(mesh),
             mesh_generation: 1,
             dirty: false,
-            status_message: "DiceCraft v1.0 ready — edits per dice type are retained automatically when switching."
+            status_message: "DiceCraft v1.1 ready — edits per dice type are retained automatically when switching."
                 .into(),
             gl_renderer: Arc::new(Mutex::new(gl_renderer)),
             async_inbox: Arc::new(Mutex::new(Vec::new())),

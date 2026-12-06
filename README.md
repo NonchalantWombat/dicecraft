@@ -1,4 +1,4 @@
-# DiceCraft v1.0
+# DiceCraft v1.1
 
 A lightweight, cross-platform **Rust** application for designing, customizing, and exporting 3D-printable polyhedral dice models. Runs natively on **Windows** and **Linux**, as well as **in-browser** via WebAssembly.
 
