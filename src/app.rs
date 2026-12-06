@@ -16,6 +16,7 @@ use crate::polyhedra::D4_VERTEX_DIRS;
 use crate::step::to_step;
 use crate::stl::to_ascii_stl;
 use crate::supports::build_supported_dice_mesh;
+use crate::theme::{UiTheme, UI_THEME_STORAGE_KEY};
 use crate::viewport::{DiceGlRenderer, OrbitCamera};
 
 #[derive(Clone)]
@@ -64,6 +65,9 @@ pub struct DiceCraftApp {
     export_stl_with_supports: bool,
     show_export_window: bool,
 
+    ui_theme: UiTheme,
+    applied_ui_theme: Option<UiTheme>,
+
     fonts: Vec<FontEntry>,
     selected_face: usize,
     camera: OrbitCamera,
@@ -109,6 +113,11 @@ impl DiceCraftApp {
         };
 
         let gl_renderer = cc.gl.as_ref().map(|gl| DiceGlRenderer::new(gl));
+        let ui_theme = cc
+            .storage
+            .and_then(|s| s.get_string(UI_THEME_STORAGE_KEY))
+            .and_then(|s| UiTheme::from_storage_key(&s))
+            .unwrap_or_default();
 
         Self {
             active_type,
@@ -120,6 +129,8 @@ impl DiceCraftApp {
             export_bundle_blanks: false,
             export_stl_with_supports: false,
             show_export_window: false,
+            ui_theme,
+            applied_ui_theme: None,
             fonts,
             selected_face: 0,
             camera: OrbitCamera::default(),
@@ -469,7 +480,19 @@ impl DiceCraftApp {
 }
 
 impl eframe::App for DiceCraftApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(
+            UI_THEME_STORAGE_KEY,
+            self.ui_theme.storage_key().to_string(),
+        );
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.applied_ui_theme != Some(self.ui_theme) {
+            ctx.set_visuals(self.ui_theme.build_egui_visuals());
+            self.applied_ui_theme = Some(self.ui_theme);
+        }
+
         self.poll_async_events();
         if self.dirty {
             self.rebuild_mesh();
@@ -479,7 +502,7 @@ impl eframe::App for DiceCraftApp {
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                draw_polyhedral_icon(ui, 52.0);
+                draw_polyhedral_icon(ui, 52.0, self.ui_theme);
                 ui.separator();
 
                 ui.vertical(|ui| {
@@ -1350,6 +1373,52 @@ impl eframe::App for DiceCraftApp {
                         self.saved_types.insert(active_type);
                     }
 
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("UI Theme:");
+                        let (sw, _) =
+                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(sw, 3.0, self.ui_theme.palette().swatch);
+                        ui.painter().rect_stroke(
+                            sw,
+                            3.0,
+                            egui::Stroke::new(0.9_f32, egui::Color32::from_gray(165)),
+                        );
+                        egui::ComboBox::from_id_salt("ui_theme_combo")
+                            .selected_text(self.ui_theme.label())
+                            .width(146.0)
+                            .show_ui(ui, |ui| {
+                                for theme in UiTheme::ALL {
+                                    let pal = theme.palette();
+                                    ui.horizontal(|ui| {
+                                        let (item_sw, _) = ui.allocate_exact_size(
+                                            egui::vec2(12.0, 12.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(item_sw, 2.5, pal.swatch);
+                                        ui.painter().rect_stroke(
+                                            item_sw,
+                                            2.5,
+                                            egui::Stroke::new(
+                                                0.8_f32,
+                                                egui::Color32::from_gray(160),
+                                            ),
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                self.ui_theme == theme,
+                                                theme.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.ui_theme = theme;
+                                        }
+                                    });
+                                }
+                            });
+                    });
+
                     if do_equalize_scales {
                         let font_bytes = self.font_bytes_for(active_type).to_vec();
                         equalize_face_font_scales(self.active_config_mut(), &font_bytes);
@@ -1402,13 +1471,11 @@ impl eframe::App for DiceCraftApp {
                     })
                     .collect();
 
+                let pal = self.ui_theme.palette();
                 let cols = 4usize;
                 let grid_frame = egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(20, 23, 30))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(72, 82, 102),
-                    ))
+                    .fill(pal.grid_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.grid_border))
                     .rounding(egui::Rounding::same(4.0))
                     .inner_margin(egui::Margin::same(1.0));
 
@@ -1420,10 +1487,7 @@ impl eframe::App for DiceCraftApp {
                             let avail_w = (ui.available_width() - 4.0).max(160.0);
                             let cell_w = (avail_w / (cols as f32)).floor().max(44.0);
                             let cell_h = 40.0_f32;
-                            let grid_line = egui::Stroke::new(
-                                1.0_f32,
-                                egui::Color32::from_rgb(58, 66, 84),
-                            );
+                            let grid_line = egui::Stroke::new(1.0_f32, pal.grid_line);
 
                             egui::Grid::new("face_selector_grid")
                                 .num_columns(cols)
@@ -1437,20 +1501,17 @@ impl eframe::App for DiceCraftApp {
                                         );
 
                                         let bg = if is_sel {
-                                            egui::Color32::from_rgb(44, 92, 148)
+                                            pal.cell_selected_bg
                                         } else if resp.hovered() {
-                                            egui::Color32::from_rgb(38, 46, 62)
+                                            pal.cell_hover
                                         } else if (i / cols) % 2 == 0 {
-                                            egui::Color32::from_rgb(26, 30, 39)
+                                            pal.cell_even
                                         } else {
-                                            egui::Color32::from_rgb(30, 35, 45)
+                                            pal.cell_odd
                                         };
 
                                         let border = if is_sel {
-                                            egui::Stroke::new(
-                                                1.5_f32,
-                                                egui::Color32::from_rgb(115, 200, 255),
-                                            )
+                                            egui::Stroke::new(1.5_f32, pal.cell_selected_border)
                                         } else {
                                             grid_line
                                         };
@@ -1465,19 +1526,19 @@ impl eframe::App for DiceCraftApp {
                                             num,
                                             egui::FontId::proportional(10.0),
                                             if is_sel {
-                                                egui::Color32::from_rgb(190, 225, 255)
+                                                pal.cell_num_selected
                                             } else {
-                                                egui::Color32::from_rgb(130, 142, 165)
+                                                pal.cell_num_unselected
                                             },
                                         );
 
                                         // Prominent face value / SVG badge centered below
                                         let val_color = if *is_svg {
-                                            egui::Color32::from_rgb(245, 214, 112)
+                                            pal.cell_svg_badge
                                         } else if is_sel {
                                             egui::Color32::WHITE
                                         } else {
-                                            egui::Color32::from_rgb(228, 234, 244)
+                                            pal.cell_val_unselected
                                         };
                                         painter.text(
                                             rect.center() + egui::vec2(0.0, 5.0),
@@ -1618,7 +1679,7 @@ impl eframe::App for DiceCraftApp {
 
         // Central 3D viewport
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(egui::Color32::from_rgb(24, 27, 34)))
+            .frame(egui::Frame::none().fill(self.ui_theme.palette().viewport_backdrop))
             .show(ctx, |ui| {
                 let (rect, response) =
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());

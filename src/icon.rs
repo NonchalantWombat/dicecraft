@@ -1,7 +1,9 @@
-use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Stroke, Vec2};
+
+use crate::theme::UiTheme;
 
 /// Draw a crisp, DPI-scalable polyhedral (D20-inspired icosahedron) icon in the UI.
-pub fn draw_polyhedral_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
+pub fn draw_polyhedral_icon(ui: &mut egui::Ui, size: f32, ui_theme: UiTheme) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
@@ -24,10 +26,11 @@ pub fn draw_polyhedral_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
     ];
 
     // Shaded facets
-    let fill_dark = Color32::from_rgb(36, 68, 118);
-    let fill_mid = Color32::from_rgb(56, 108, 178);
-    let fill_light = Color32::from_rgb(92, 156, 228);
-    let accent = Color32::from_rgb(242, 214, 112);
+    let pal = ui_theme.palette();
+    let fill_dark = pal.icon_dark;
+    let fill_mid = pal.icon_mid;
+    let fill_light = pal.icon_light;
+    let accent = pal.icon_accent;
 
     // Base hexagon fill
     painter.add(egui::Shape::convex_polygon(
@@ -56,7 +59,7 @@ pub fn draw_polyhedral_icon(ui: &mut egui::Ui, size: f32) -> egui::Response {
     ));
 
     // Crisp facet edges
-    let edge = Stroke::new((size * 0.055).max(1.1), Color32::from_rgb(220, 236, 255));
+    let edge = Stroke::new((size * 0.055).max(1.1), pal.icon_edge);
     let inner_edge = Stroke::new((size * 0.048).max(1.0), accent);
 
     // Spokes from inner triangle vertices to outer hexagon vertices

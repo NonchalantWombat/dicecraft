@@ -8,6 +8,7 @@ mod polyhedra;
 mod step;
 mod stl;
 mod supports;
+mod theme;
 mod vector_2d;
 mod viewport;
 
@@ -814,5 +815,41 @@ mod tests {
 
         let blank_mesh = crate::mesh_gen::build_dice_mesh(&default_cfg.as_blank(), &font);
         assert_eq!(blank_mesh.indices.len() / 3, 4);
+    }
+
+    #[test]
+    fn curated_ui_themes_roundtrip_and_stay_dark_mode() {
+        use std::collections::HashSet;
+        use eframe::egui::Color32;
+
+        use crate::theme::UiTheme;
+
+        assert_eq!(UiTheme::default(), UiTheme::SlateBlue);
+        let default_pal = UiTheme::SlateBlue.palette();
+        assert_eq!(default_pal.viewport_backdrop, Color32::from_rgb(24, 27, 34));
+        assert_eq!(default_pal.grid_bg, Color32::from_rgb(20, 23, 30));
+        assert_eq!(default_pal.icon_dark, Color32::from_rgb(36, 68, 118));
+
+        let mut keys = HashSet::new();
+        let mut swatches = HashSet::new();
+        for theme in UiTheme::ALL {
+            assert!(keys.insert(theme.storage_key()));
+            assert_eq!(UiTheme::from_storage_key(theme.storage_key()), Some(theme));
+            assert!(!theme.label().is_empty());
+
+            let pal = theme.palette();
+            swatches.insert(pal.swatch.to_array());
+
+            let visuals = theme.build_egui_visuals();
+            assert!(visuals.dark_mode);
+            let [r, g, b, _] = visuals.panel_fill.to_array();
+            let lum = (r as f32 * 0.299 + g as f32 * 0.587 + b as f32 * 0.114) / 255.0;
+            assert!(
+                lum < 0.22,
+                "{:?} panel_fill should stay dark (lum={lum:.3})",
+                theme
+            );
+        }
+        assert_eq!(swatches.len(), UiTheme::ALL.len());
     }
 }
