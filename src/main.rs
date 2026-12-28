@@ -1,6 +1,7 @@
 mod app;
 mod export_zip;
 mod fonts;
+mod glb;
 mod icon;
 mod mesh_gen;
 mod model;
@@ -851,5 +852,221 @@ mod tests {
             );
         }
         assert_eq!(swatches.len(), UiTheme::ALL.len());
+    }
+
+    #[test]
+    fn glb_export_has_valid_header_json_textures_and_materials() {
+        use std::io::Cursor;
+        use zip::ZipArchive;
+
+        fn crc32_ieee(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    if crc & 1 != 0 {
+                        crc = (crc >> 1) ^ 0xEDB8_8320;
+                    } else {
+                        crc >>= 1;
+                    }
+                }
+            }
+            !crc
+        }
+
+        fn validate_png(png: &[u8], label: &str) {
+            assert!(
+                png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]),
+                "{label}: invalid PNG signature"
+            );
+            let mut pos = 8usize;
+            let mut saw_ihdr = false;
+            let mut saw_idat = false;
+            let mut saw_iend = false;
+            while pos + 12 <= png.len() {
+                let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+                let ctype = &png[pos + 4..pos + 8];
+                let data_start = pos + 8;
+                let data_end = data_start + len;
+                assert!(data_end + 4 <= png.len(), "{label}: truncated PNG chunk");
+                let data = &png[data_start..data_end];
+                let stored_crc = u32::from_be_bytes(png[data_end..data_end + 4].try_into().unwrap());
+                let calc_crc = crc32_ieee(&png[pos + 4..data_end]);
+                assert_eq!(
+                    stored_crc, calc_crc,
+                    "{label}: PNG CRC mismatch on {:?}",
+                    std::str::from_utf8(ctype)
+                );
+                match ctype {
+                    b"IHDR" => {
+                        assert_eq!(len, 13);
+                        let w = u32::from_be_bytes(data[0..4].try_into().unwrap());
+                        let h = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                        assert_eq!((w, h, data[8], data[9]), (64, 64, 8, 2));
+                        saw_ihdr = true;
+                    }
+                    b"IDAT" => saw_idat = true,
+                    b"IEND" => saw_iend = true,
+                    _ => {}
+                }
+                pos = data_end + 4;
+            }
+            assert!(saw_ihdr && saw_idat && saw_iend, "{label}: incomplete PNG chunks");
+            assert_eq!(pos, png.len(), "{label}: trailing bytes after PNG IEND");
+        }
+
+        fn validate_glb(
+            glb: &[u8],
+            expected_prims: usize,
+            expected_images: usize,
+            label: &str,
+        ) {
+            assert!(glb.len() >= 28, "{label}: GLB too short");
+            assert_eq!(&glb[0..4], b"glTF", "{label}: bad magic");
+            assert_eq!(
+                u32::from_le_bytes(glb[4..8].try_into().unwrap()),
+                2,
+                "{label}: bad GLB version"
+            );
+            assert_eq!(
+                u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
+                glb.len(),
+                "{label}: header total length mismatch"
+            );
+
+            let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+            assert_eq!(json_len % 4, 0, "{label}: JSON chunk unaligned");
+            assert_eq!(
+                u32::from_le_bytes(glb[16..20].try_into().unwrap()),
+                0x4E4F_534A,
+                "{label}: expected JSON chunk"
+            );
+            let json_slice = &glb[20..20 + json_len];
+            let bin_hdr = 20 + json_len;
+            let bin_len = u32::from_le_bytes(glb[bin_hdr..bin_hdr + 4].try_into().unwrap()) as usize;
+            assert_eq!(bin_len % 4, 0, "{label}: BIN chunk unaligned");
+            assert_eq!(
+                u32::from_le_bytes(glb[bin_hdr + 4..bin_hdr + 8].try_into().unwrap()),
+                0x004E_4942,
+                "{label}: expected BIN chunk"
+            );
+            assert_eq!(bin_hdr + 8 + bin_len, glb.len(), "{label}: BIN length mismatch");
+            let bin = &glb[bin_hdr + 8..glb.len()];
+
+            let gltf: serde_json::Value =
+                serde_json::from_slice(json_slice).expect("valid glTF JSON");
+            assert_eq!(gltf["asset"]["version"], "2.0");
+
+            let prims = gltf["meshes"][0]["primitives"].as_array().unwrap();
+            assert_eq!(prims.len(), expected_prims, "{label}: primitive count");
+
+            let bvs = gltf["bufferViews"].as_array().unwrap();
+            let accs = gltf["accessors"].as_array().unwrap();
+
+            for (pi, prim) in prims.iter().enumerate() {
+                let pos_acc = &accs[prim["attributes"]["POSITION"].as_u64().unwrap() as usize];
+                let min_a = pos_acc["min"].as_array().unwrap();
+                let max_a = pos_acc["max"].as_array().unwrap();
+                for axis in 0..3 {
+                    let mn = min_a[axis].as_f64().unwrap();
+                    let mx = max_a[axis].as_f64().unwrap();
+                    assert!(mn.is_finite() && mx.is_finite() && mn <= mx);
+                    assert!(mx.abs() < 1.0 && mn.abs() < 1.0, "{label}: expected meter scale");
+                }
+
+                let norm_acc = &accs[prim["attributes"]["NORMAL"].as_u64().unwrap() as usize];
+                let norm_bv = &bvs[norm_acc["bufferView"].as_u64().unwrap() as usize];
+                let n_off = norm_bv["byteOffset"].as_u64().unwrap() as usize;
+                let n_count = norm_acc["count"].as_u64().unwrap() as usize;
+                for i in 0..n_count {
+                    let o = n_off + i * 12;
+                    let nx = f32::from_le_bytes(bin[o..o + 4].try_into().unwrap());
+                    let ny = f32::from_le_bytes(bin[o + 4..o + 8].try_into().unwrap());
+                    let nz = f32::from_le_bytes(bin[o + 8..o + 12].try_into().unwrap());
+                    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                    assert!(
+                        (len - 1.0).abs() < 1e-3,
+                        "{label} prim {pi} normal {i} not unit length: {len}"
+                    );
+                }
+
+                assert!(prim["attributes"]["TEXCOORD_0"].is_u64());
+                assert!(prim["indices"].is_u64());
+            }
+
+            let imgs = gltf["images"].as_array().unwrap();
+            assert_eq!(imgs.len(), expected_images, "{label}: image count");
+            for (ii, img) in imgs.iter().enumerate() {
+                assert_eq!(img["mimeType"], "image/png");
+                let bv = &bvs[img["bufferView"].as_u64().unwrap() as usize];
+                assert!(
+                    bv.get("target").is_none(),
+                    "{label}: image bufferView must not define target"
+                );
+                let off = bv["byteOffset"].as_u64().unwrap() as usize;
+                let len = bv["byteLength"].as_u64().unwrap() as usize;
+                validate_png(&bin[off..off + len], &format!("{label} img {ii}"));
+            }
+        }
+
+        let font = default_font_bytes();
+
+        let d20_cfg = DiceConfig::for_type(DiceType::D20);
+        let d20_mesh = crate::mesh_gen::build_dice_mesh(&d20_cfg, &font);
+        validate_glb(&crate::glb::to_glb(&d20_mesh, &d20_cfg, "d20"), 2, 4, "d20");
+
+        let blank_cfg = d20_cfg.as_blank();
+        let blank_mesh = crate::mesh_gen::build_dice_mesh(&blank_cfg, &font);
+        validate_glb(
+            &crate::glb::to_glb(&blank_mesh, &blank_cfg, "d20_blank"),
+            1,
+            2,
+            "d20_blank",
+        );
+
+        let sup_mesh = crate::supports::build_supported_dice_mesh(&d20_cfg, &font, true);
+        validate_glb(
+            &crate::glb::to_glb(&sup_mesh, &d20_cfg, "d20_supported"),
+            3,
+            6,
+            "d20_supported",
+        );
+
+        let d2_cfg = DiceConfig::for_type(DiceType::D2);
+        let d2_mesh = crate::mesh_gen::build_dice_mesh(&d2_cfg, &font);
+        validate_glb(&crate::glb::to_glb(&d2_mesh, &d2_cfg, "d2"), 2, 4, "d2");
+
+        let mut d6_cfg = DiceConfig::for_type(DiceType::D6);
+        d6_cfg.d6_pips = true;
+        let d6_mesh = crate::mesh_gen::build_dice_mesh(&d6_cfg, &font);
+        validate_glb(&crate::glb::to_glb(&d6_mesh, &d6_cfg, "d6_pips"), 2, 4, "d6_pips");
+
+        let items = [(&d20_cfg, font.as_slice())];
+        let zip_glb = build_dice_set_zip(&items, ExportFormat::Glb, true, false).unwrap();
+        let mut z1 = ZipArchive::new(Cursor::new(zip_glb)).unwrap();
+        let names1: Vec<String> = (0..z1.len())
+            .map(|i| z1.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(names1.contains(&"dicecraft_d20.glb".to_string()));
+        assert!(names1.contains(&"dicecraft_d20_blank.glb".to_string()));
+
+        let zip_all = build_dice_set_zip(&items, ExportFormat::All, true, false).unwrap();
+        let mut z2 = ZipArchive::new(Cursor::new(zip_all)).unwrap();
+        let names2: Vec<String> = (0..z2.len())
+            .map(|i| z2.by_index(i).unwrap().name().to_string())
+            .collect();
+        for expected in [
+            "dicecraft_d20.stl",
+            "dicecraft_d20.step",
+            "dicecraft_d20.glb",
+            "dicecraft_d20_blank.stl",
+            "dicecraft_d20_blank.step",
+            "dicecraft_d20_blank.glb",
+        ] {
+            assert!(
+                names2.contains(&expected.to_string()),
+                "missing {expected} in {names2:?}"
+            );
+        }
     }
 }

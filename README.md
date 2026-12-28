@@ -29,7 +29,7 @@ A lightweight, cross-platform **Rust** application for designing, customizing, a
   - Hardware-accelerated OpenGL / WebGL2 preview with orbit/zoom camera, face/point focusing, studio lighting, and wireframe mode.
   - **6 Curated Dark-Mode UI Themes** (*Slate Blue*, *Obsidian & Gold*, *Forest Moss*, *Crimson Keep*, *Amethyst Dusk*, and *Warm Espresso*) with automatic persistence.
   - Independent saved configurations per dice type so edits are retained when switching between dice.
-  - Export watertight **ASCII `.stl`** or analytic **ISO 10303-21 `.step`** CAD solids in millimeter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
+  - Export watertight **ASCII `.stl`**, analytic **ISO 10303-21 `.step`** CAD solids, or binary **`.glb` (glTF 2.0 with embedded PBR textures)** in millimeter/meter units, or batch-export any combination of selected dice into a single **`.zip`** archive.
   - **Resin 3D-Printing Fin Supports**: Preview and export vertex-down **fin supports** with self-supporting triangular drainage vents and scale-independent wall/tip geometry.
   - **Blank Dice Bundling**: Optionally bundle matching unnumbered blank dice alongside exported sets.
   - Save and load `.json` presets (single die or full multi-dice set).

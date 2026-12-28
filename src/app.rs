@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::export_zip::{build_dice_set_zip, ExportFormat};
 use crate::fonts::BUILTIN_FONTS;
+use crate::glb::to_glb;
 use crate::icon::draw_polyhedral_icon;
 use crate::mesh_gen::{build_dice_mesh, equalize_face_font_scales, DiceMesh};
 use crate::model::{
@@ -393,6 +394,26 @@ impl DiceCraftApp {
         });
     }
 
+    fn trigger_export_glb(&self) {
+        let cfg = self.active_config();
+        let font_bytes = self.font_bytes_for(self.active_type);
+        let stem = self.active_file_stem();
+        let (mesh, file_stem) = if self.view_supports {
+            (
+                build_supported_dice_mesh(cfg, font_bytes, true),
+                format!("{stem}_supported"),
+            )
+        } else {
+            (self.mesh.as_ref().clone(), stem)
+        };
+        let default_name = format!("{file_stem}.glb");
+        let bytes = to_glb(&mesh, cfg, &file_stem);
+        let inbox = self.async_inbox.clone();
+        spawn_file_save(&default_name, &["glb"], bytes, move |msg| {
+            inbox.lock().unwrap().push(AsyncEvent::Status(msg));
+        });
+    }
+
     fn trigger_export_selected_zip(&mut self) {
         let selected_types: Vec<DiceType> = DiceType::ALL
             .into_iter()
@@ -570,6 +591,15 @@ impl eframe::App for DiceCraftApp {
                             self.trigger_export_step();
                         }
                         if ui
+                            .button("Export GLB")
+                            .on_hover_text(
+                                "Export binary glTF 2.0 (.glb) with embedded PBR textures & materials",
+                            )
+                            .clicked()
+                        {
+                            self.trigger_export_glb();
+                        }
+                        if ui
                             .selectable_label(self.show_export_window, "Export Set (.zip)…")
                             .on_hover_text(
                                 "Select multiple dice types and export all into a single .zip",
@@ -736,11 +766,13 @@ impl eframe::App for DiceCraftApp {
 
                     ui.separator();
                     ui.label("Export Format:");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for fmt in [
                             ExportFormat::StlAscii,
                             ExportFormat::Step,
+                            ExportFormat::Glb,
                             ExportFormat::Both,
+                            ExportFormat::All,
                         ] {
                             ui.selectable_value(&mut self.export_format, fmt, fmt.label());
                         }

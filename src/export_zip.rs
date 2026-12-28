@@ -2,6 +2,7 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::glb::to_glb;
 use crate::mesh_gen::build_dice_mesh;
 use crate::model::DiceConfig;
 use crate::step::to_step;
@@ -12,7 +13,9 @@ use crate::supports::build_supported_dice_mesh;
 pub enum ExportFormat {
     StlAscii,
     Step,
+    Glb,
     Both,
+    All,
 }
 
 impl ExportFormat {
@@ -20,7 +23,9 @@ impl ExportFormat {
         match self {
             ExportFormat::StlAscii => "STL (ASCII)",
             ExportFormat::Step => "STEP (.step)",
-            ExportFormat::Both => "Both (STL + STEP)",
+            ExportFormat::Glb => "GLB (.glb)",
+            ExportFormat::Both => "STL + STEP",
+            ExportFormat::All => "All (STL + STEP + GLB)",
         }
     }
 }
@@ -34,7 +39,10 @@ fn write_die_entries(
     format: ExportFormat,
     stl_with_supports: bool,
 ) -> Result<(), String> {
-    if matches!(format, ExportFormat::StlAscii | ExportFormat::Both) {
+    if matches!(
+        format,
+        ExportFormat::StlAscii | ExportFormat::Both | ExportFormat::All
+    ) {
         let (mesh, stl_name) = if stl_with_supports {
             (
                 build_supported_dice_mesh(cfg, font_bytes, true),
@@ -50,11 +58,23 @@ fn write_die_entries(
             .map_err(|e| format!("ZIP write error: {e}"))?;
     }
 
-    if matches!(format, ExportFormat::Step | ExportFormat::Both) {
+    if matches!(
+        format,
+        ExportFormat::Step | ExportFormat::Both | ExportFormat::All
+    ) {
         let step_str = to_step(cfg, font_bytes, base_name);
         zip.start_file(format!("{base_name}.step"), options)
             .map_err(|e| format!("ZIP error: {e}"))?;
         zip.write_all(step_str.as_bytes())
+            .map_err(|e| format!("ZIP write error: {e}"))?;
+    }
+
+    if matches!(format, ExportFormat::Glb | ExportFormat::All) {
+        let mesh = build_dice_mesh(cfg, font_bytes);
+        let glb_bytes = to_glb(&mesh, cfg, base_name);
+        zip.start_file(format!("{base_name}.glb"), options)
+            .map_err(|e| format!("ZIP error: {e}"))?;
+        zip.write_all(&glb_bytes)
             .map_err(|e| format!("ZIP write error: {e}"))?;
     }
 
