@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::model::{sanitize_any_dx_sides, sanitize_dx_sides, DiceConfig, DiceType};
 
@@ -196,7 +196,14 @@ pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
     };
 
     if r <= 1e-4 {
-        let faces = build_faces_from_planes(&planes);
+        let mut faces = build_faces_from_planes(&planes);
+        if config.dice_type == DiceType::ArchD4 {
+            for f in &mut faces {
+                if f.label_index.is_some() {
+                    recenter_face_to_bbox_midpoint(f);
+                }
+            }
+        }
         return PolyhedronSolid {
             faces,
             fillet_radius: 0.0,
@@ -220,7 +227,7 @@ pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
     let (fillet_edges, fillet_corners) = extract_fillet_topology(&core_faces);
 
     // Translate each core face outward by `+r * normal` so it lies on its exact original plane!
-    let offset_faces: Vec<PolyhedronFace> = core_faces
+    let mut offset_faces: Vec<PolyhedronFace> = core_faces
         .iter()
         .map(|cf| {
             let shifted: Vec<Vec3> = cf.vertices_3d.iter().map(|&v| v + cf.normal * r).collect();
@@ -228,6 +235,13 @@ pub fn generate_polyhedron_solid(config: &DiceConfig) -> PolyhedronSolid {
             PolyhedronFace::from_vertices(cf.label_index, shifted, up)
         })
         .collect();
+    if config.dice_type == DiceType::ArchD4 {
+        for f in &mut offset_faces {
+            if f.label_index.is_some() {
+                recenter_face_to_bbox_midpoint(f);
+            }
+        }
+    }
 
     PolyhedronSolid {
         faces: offset_faces,
@@ -278,6 +292,8 @@ fn base_planes(config: &DiceConfig) -> Vec<HalfSpacePlane> {
         DiceType::D2 => Vec::new(),
         DiceType::D4 => planes_d4(size_mm),
         DiceType::CrystalD4 => planes_crystal_d4(size_mm, height_mm, config.crystal_tip_mm),
+        DiceType::ArchD4 => planes_arch_d4(size_mm, height_mm),
+        DiceType::WedgeD4 => planes_wedge_d4(size_mm, height_mm),
         DiceType::D6 => planes_d6(size_mm),
         DiceType::D8 => planes_d8(size_mm),
         DiceType::D10 | DiceType::D100 => planes_trapezohedron(5, size_mm, height_mm),
@@ -381,6 +397,119 @@ fn planes_crystal_d4(width_mm: f32, body_length_mm: f32, tip_height_mm: f32) -> 
     }
 
     planes
+}
+
+/// Recenter a face's local 2D origin to the midpoint of its 2D bounding box and recompute `inradius`.
+/// Keeps 3D vertex world positions identical while avoiding vertex-density centroid bias on curved caps.
+fn recenter_face_to_bbox_midpoint(face: &mut PolyhedronFace) {
+    if face.vertices_2d.is_empty() {
+        return;
+    }
+    let mut min_p = face.vertices_2d[0];
+    let mut max_p = min_p;
+    for &p in &face.vertices_2d[1..] {
+        min_p = min_p.min(p);
+        max_p = max_p.max(p);
+    }
+    let shift = (min_p + max_p) * 0.5;
+    face.center += face.tangent_u * shift.x + face.tangent_v * shift.y;
+    for p in &mut face.vertices_2d {
+        *p -= shift;
+    }
+
+    let n = face.vertices_2d.len();
+    let mut inradius = f32::MAX;
+    for i in 0..n {
+        let a = face.vertices_2d[i];
+        let b = face.vertices_2d[(i + 1) % n];
+        let ab = b - a;
+        let len = ab.length();
+        if len > 1e-6 {
+            let dist = (a.x * b.y - a.y * b.x).abs() / len;
+            if dist < inradius {
+                inradius = dist;
+            }
+        }
+    }
+    if inradius.is_finite() {
+        face.inradius = inradius;
+    }
+}
+
+fn planes_arch_d4(width_mm: f32, length_mm: f32) -> Vec<HalfSpacePlane> {
+    // Orthogonal double-arch ("curvy infinity") D4:
+    // 4 congruent flat tombstone/arch faces with opposing semicircular rolling ends.
+    let h = width_mm.max(6.0) * 0.5;
+    let total_len = length_mm.max(width_mm.max(6.0) + 2.0);
+    let a = (total_len * 0.5 - h).max(1.0);
+
+    const N_ARC: usize = 20;
+    let mut planes = Vec::with_capacity(4 + N_ARC * 2);
+
+    // 4 numbered flat faces in opposite pairs: (-Y,+Y) -> (1,4), (-Z,+Z) -> (2,3).
+    // Upright (+Y) points toward each face's rounded arch end.
+    let flat_defs = [
+        (-Vec3::Y, -Vec3::X),
+        (Vec3::Y, -Vec3::X),
+        (-Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::X),
+    ];
+    for (i, (normal, up)) in flat_defs.into_iter().enumerate() {
+        planes.push(HalfSpacePlane {
+            normal,
+            dist: h,
+            label_index: Some(i),
+            preferred_up: Some(up),
+        });
+    }
+
+    // Two orthogonal semicircular cylindrical rolling ends.
+    for k in 1..=N_ARC {
+        let theta = -FRAC_PI_2 + (k as f32) * (PI / ((N_ARC + 1) as f32));
+        let (sin_t, cos_t) = theta.sin_cos();
+        let dist = a * cos_t + h;
+
+        // -X arch (curves across X-Z plane)
+        planes.push(HalfSpacePlane {
+            normal: Vec3::new(-cos_t, 0.0, sin_t),
+            dist,
+            label_index: None,
+            preferred_up: None,
+        });
+        // +X arch (curves across X-Y plane)
+        planes.push(HalfSpacePlane {
+            normal: Vec3::new(cos_t, sin_t, 0.0),
+            dist,
+            label_index: None,
+            preferred_up: None,
+        });
+    }
+
+    planes
+}
+
+fn planes_wedge_d4(width_mm: f32, length_mm: f32) -> Vec<HalfSpacePlane> {
+    // Tetragonal disphenoid ("wedge D4"):
+    // 4 congruent isosceles triangle faces in opposite resting pairs (1,4) and (2,3).
+    let a = width_mm.max(6.0) * 0.5;
+    let c = length_mm.max(width_mm.max(6.0) * 0.85) * 0.5;
+
+    let v = [
+        Vec3::new(a, c, 0.0),
+        Vec3::new(-a, c, 0.0),
+        Vec3::new(0.0, -c, a),
+        Vec3::new(0.0, -c, -a),
+    ];
+
+    let base_01 = (v[0] + v[1]) * 0.5;
+    let base_23 = (v[2] + v[3]) * 0.5;
+
+    vec![
+        plane_from_verts(&[v[0], v[1], v[2]], Some(0), Some((v[2] - base_01).normalize())),
+        plane_from_verts(&[v[0], v[3], v[1]], Some(1), Some((v[3] - base_01).normalize())),
+        plane_from_verts(&[v[2], v[3], v[0]], Some(2), Some((v[0] - base_23).normalize())),
+        plane_from_verts(&[v[2], v[1], v[3]], Some(3), Some((v[1] - base_23).normalize())),
+    ]
 }
 
 fn planes_d6(size_mm: f32) -> Vec<HalfSpacePlane> {

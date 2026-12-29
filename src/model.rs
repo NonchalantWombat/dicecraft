@@ -5,6 +5,8 @@ pub enum DiceType {
     D2,
     D4,
     CrystalD4,
+    ArchD4,
+    WedgeD4,
     D6,
     D8,
     D10,
@@ -19,10 +21,12 @@ pub enum DiceType {
 }
 
 impl DiceType {
-    pub const ALL: [DiceType; 14] = [
+    pub const ALL: [DiceType; 16] = [
         DiceType::D2,
         DiceType::D4,
         DiceType::CrystalD4,
+        DiceType::ArchD4,
+        DiceType::WedgeD4,
         DiceType::D6,
         DiceType::D8,
         DiceType::D10,
@@ -41,6 +45,8 @@ impl DiceType {
             DiceType::D2 => "D2",
             DiceType::D4 => "D4",
             DiceType::CrystalD4 => "C-D4",
+            DiceType::ArchD4 => "A-D4",
+            DiceType::WedgeD4 => "W-D4",
             DiceType::D6 => "D6",
             DiceType::D8 => "D8",
             DiceType::D10 => "D10",
@@ -60,6 +66,8 @@ impl DiceType {
             DiceType::D2 => "D2 (Coin)",
             DiceType::D4 => "D4 (Tetrahedron)",
             DiceType::CrystalD4 => "Crystal D4",
+            DiceType::ArchD4 => "Arch D4 (Infinity)",
+            DiceType::WedgeD4 => "Wedge D4 (Disphenoid)",
             DiceType::D6 => "D6 (Cube)",
             DiceType::D8 => "D8 (Octahedron)",
             DiceType::D10 => "D10 (Pentagonal Trapezohedron)",
@@ -93,7 +101,7 @@ impl DiceType {
     pub fn face_count(self, dx_sides: u32) -> usize {
         match self {
             DiceType::D2 => 2,
-            DiceType::D4 | DiceType::CrystalD4 => 4,
+            DiceType::D4 | DiceType::CrystalD4 | DiceType::ArchD4 | DiceType::WedgeD4 => 4,
             DiceType::D6 => 6,
             DiceType::D8 => 8,
             DiceType::D10 | DiceType::D100 => 10,
@@ -109,6 +117,8 @@ impl DiceType {
             DiceType::D2 => 25.0,
             DiceType::D4 => 20.0,
             DiceType::CrystalD4 => 14.0,
+            DiceType::ArchD4 => 16.0,
+            DiceType::WedgeD4 => 13.0,
             DiceType::D6 => 16.0,
             DiceType::D8 => 16.0,
             DiceType::D10 | DiceType::D100 => 18.0,
@@ -122,6 +132,8 @@ impl DiceType {
     pub fn default_height_mm(self) -> f32 {
         match self {
             DiceType::CrystalD4 => 18.0, // Body face length
+            DiceType::ArchD4 => 22.0,
+            DiceType::WedgeD4 => 22.0,
             DiceType::D10 | DiceType::D100 => 18.5,
             DiceType::RhombicD12 => 18.0,
             DiceType::DX => 22.0,
@@ -147,7 +159,7 @@ impl DiceType {
                 .into_iter()
                 .map(String::from)
                 .collect(),
-            DiceType::CrystalD4 => vec!["1", "4", "2", "3"]
+            DiceType::CrystalD4 | DiceType::ArchD4 | DiceType::WedgeD4 => vec!["1", "4", "2", "3"]
                 .into_iter()
                 .map(String::from)
                 .collect(),

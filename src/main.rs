@@ -318,6 +318,8 @@ mod tests {
         for dt in [
             DiceType::D10,
             DiceType::CrystalD4,
+            DiceType::ArchD4,
+            DiceType::WedgeD4,
             DiceType::RhombicD12,
             DiceType::DX,
         ] {
@@ -353,6 +355,8 @@ mod tests {
         let font = default_font_bytes();
         for dt in [
             DiceType::CrystalD4,
+            DiceType::ArchD4,
+            DiceType::WedgeD4,
             DiceType::D6,
             DiceType::RhombicD12,
             DiceType::D20,
@@ -1067,6 +1071,108 @@ mod tests {
                 names2.contains(&expected.to_string()),
                 "missing {expected} in {names2:?}"
             );
+        }
+    }
+
+    #[test]
+    fn arch_d4_and_wedge_d4_geometry_exports_and_supports_work() {
+        let font = default_font_bytes();
+
+        // Arch D4 (Infinity)
+        let arch_cfg = DiceConfig::for_type(DiceType::ArchD4);
+        assert_eq!(arch_cfg.faces.len(), 4);
+        assert_eq!(
+            arch_cfg.faces.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(),
+            vec!["1", "4", "2", "3"]
+        );
+        let arch_solid = crate::polyhedra::generate_polyhedron_solid(&arch_cfg);
+        let arch_labeled: Vec<_> = arch_solid
+            .faces
+            .iter()
+            .filter(|f| f.label_index.is_some())
+            .collect();
+        assert_eq!(arch_labeled.len(), 4);
+        for f in &arch_labeled {
+            assert!(
+                f.inradius >= 6.0,
+                "ArchD4 face {:?} inradius too small: {}",
+                f.label_index,
+                f.inradius
+            );
+            let mut min_p = f.vertices_2d[0];
+            let mut max_p = min_p;
+            for &p in &f.vertices_2d[1..] {
+                min_p = min_p.min(p);
+                max_p = max_p.max(p);
+            }
+            assert!(
+                (min_p.x + max_p.x).abs() < 1e-3 && (min_p.y + max_p.y).abs() < 1e-3,
+                "ArchD4 face {:?} 2D bbox not centered: min={min_p:?}, max={max_p:?}",
+                f.label_index
+            );
+        }
+
+        // Wedge D4 (Disphenoid)
+        let wedge_cfg = DiceConfig::for_type(DiceType::WedgeD4);
+        assert_eq!(wedge_cfg.faces.len(), 4);
+        assert_eq!(
+            wedge_cfg.faces.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(),
+            vec!["1", "4", "2", "3"]
+        );
+        let wedge_solid = crate::polyhedra::generate_polyhedron_solid(&wedge_cfg);
+        assert_eq!(wedge_solid.faces.len(), 4);
+        let mut wedge_areas = Vec::with_capacity(4);
+        for f in &wedge_solid.faces {
+            assert_eq!(f.vertices_3d.len(), 3, "WedgeD4 faces must be triangles");
+            let e1 = f.vertices_3d[1] - f.vertices_3d[0];
+            let e2 = f.vertices_3d[2] - f.vertices_3d[0];
+            wedge_areas.push(e1.cross(e2).length() * 0.5);
+        }
+        let area0 = wedge_areas[0];
+        for (i, &a) in wedge_areas.iter().enumerate() {
+            assert!(
+                (a - area0).abs() < 1e-2,
+                "WedgeD4 face {i} area {a} differs from face 0 area {area0}"
+            );
+        }
+
+        // Full export & support checks for both sharp and filleted variants
+        for dt in [DiceType::ArchD4, DiceType::WedgeD4] {
+            for fillet in [0.0_f32, 1.0_f32] {
+                let mut cfg = DiceConfig::for_type(dt);
+                cfg.fillet_radius_mm = fillet;
+                let mesh = build_dice_mesh(&cfg, &font);
+                assert!(
+                    mesh.warnings.is_empty(),
+                    "{dt:?} fillet={fillet} warnings: {:?}",
+                    mesh.warnings
+                );
+                assert_eq!(mesh.faces.len(), 4);
+
+                let stl = to_ascii_stl(&mesh, dt.label());
+                assert!(stl.starts_with(&format!("solid {}", dt.label())));
+
+                let step = to_step(&cfg, &font, dt.label());
+                assert!(step.contains("ADVANCED_FACE("));
+
+                let glb = crate::glb::to_glb(&mesh, &cfg, dt.label());
+                assert_eq!(&glb[0..4], b"glTF");
+
+                let blank = cfg.as_blank();
+                let blank_mesh = build_dice_mesh(&blank, &font);
+                assert!(blank_mesh.warnings.is_empty());
+
+                let supported = crate::supports::build_supported_dice_mesh(&cfg, &font, true);
+                let support_tris = supported
+                    .indices
+                    .chunks_exact(3)
+                    .filter(|t| supported.vertices[t[0] as usize].is_ink > 1.5)
+                    .count();
+                assert!(
+                    support_tris > 0,
+                    "{dt:?} fillet={fillet} should generate resin fin supports"
+                );
+            }
         }
     }
 }

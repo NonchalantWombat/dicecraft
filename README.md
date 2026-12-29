@@ -10,14 +10,14 @@ A lightweight, cross-platform **Rust** application for designing, customizing, a
 
 - **Polyhedral & Custom Dice Types**:
   - Standard tabletop polyhedra: **D4** (top-read 3-corner numbering by default, with a toggle for 1 centered number per face), **D6** (numerals or traditional **Pips / Dots**), **D8**, **D10**, **D% (D100)**, **D12**, and **D20**.
-  - Specialty shapes: **D2 (Coin)** (circular or custom SVG silhouette), **Crystal D4**, and **Rhomboidal D12**.
+  - Specialty shapes: **D2 (Coin)** (circular or custom SVG silhouette), **Crystal D4**, **Arch D4 (Infinity)**, **Wedge D4 (Disphenoid)**, and **Rhomboidal D12**.
   - Custom **DX Series**:
     - **DX**: custom trapezohedron supporting any even face count from **6 to 100**.
     - **Crystal DX (C-DX)**: elongated *n*-sided prism capped by *n*-sided pyramids (**3 to 100** faces).
     - **Top DX (T-DX)**: asymmetric spinning-top bipyramid placing all **3 to 100** numbers on the upper half, with independently scalable top and bottom heights.
     - **Gyro DX (G-DX)**: crystal–trapezohedron hybrid featuring **6 to 100** (even) alternating triangular belt faces closed by top and bottom pyramids.
 - **Dimensional Controls**:
-  - Uniform size scaling for regular polyhedra, plus independent width, height/length, thickness, and tip controls for non-regular dice (**D2**, **Crystal D4**, **D10/D%**, **Rhomboidal D12**, **DX**, **Crystal DX**, **Top DX**, and **Gyro DX**).
+  - Uniform size scaling for regular polyhedra, plus independent width, height/length, thickness, and tip controls for non-regular dice (**D2**, **Crystal D4**, **Arch D4**, **Wedge D4**, **D10/D%**, **Rhomboidal D12**, **DX**, **Crystal DX**, **Top DX**, and **Gyro DX**).
 - **Edge & Corner Shaping**:
   - **Vertex Chamfering**: Evenly truncates vertices toward the solid's centroid.
   - **Edge Filleting**: Rounds all edges and corners smoothly with configurable radius and segment smoothness.

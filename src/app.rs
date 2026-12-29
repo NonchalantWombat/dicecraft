@@ -933,6 +933,34 @@ impl eframe::App for DiceCraftApp {
                                     modified = true;
                                 }
                             }
+                            DiceType::ArchD4 | DiceType::WedgeD4 => {
+                                let (w_label, l_min) = if active_type == DiceType::ArchD4 {
+                                    ("Width (mm)", 12.0)
+                                } else {
+                                    ("Base Width (mm)", 10.0)
+                                };
+                                ui.label(w_label);
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.size_mm, 8.0..=40.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label("Length (mm)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.height_mm, l_min..=60.0)
+                                            .suffix(" mm"),
+                                    )
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
                             DiceType::D10 | DiceType::D100 | DiceType::RhombicD12 => {
                                 let w_label = if active_type == DiceType::RhombicD12 {
                                     "Width (mm)"
