@@ -288,7 +288,7 @@ pub fn to_glb(mesh: &DiceMesh, config: &DiceConfig, part_name: &str) -> Vec<u8> 
         "asset".to_string(),
         json!({
             "version": "2.0",
-            "generator": "DiceCraft v1.1",
+            "generator": "DiceCraft v1.2",
         }),
     );
     gltf.insert("scene".to_string(), json!(0));

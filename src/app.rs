@@ -11,7 +11,7 @@ use crate::icon::draw_polyhedral_icon;
 use crate::mesh_gen::{build_dice_mesh, equalize_face_font_scales, DiceMesh};
 use crate::model::{
     curve_detail_from_tolerance, tolerance_from_curve_detail, DiceConfig, DiceType, EngraveMode,
-    GlyphFitMode, DEFAULT_CURVE_TOLERANCE,
+    GlyphFitMode, LayoutMode, DEFAULT_CURVE_TOLERANCE,
 };
 use crate::polyhedra::D4_VERTEX_DIRS;
 use crate::step::to_step;
@@ -35,6 +35,15 @@ enum PresetFile {
         configs: Vec<DiceConfig>,
     },
     Single(DiceConfig),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MobileDrawer {
+    None,
+    Dice,
+    Settings,
+    Faces,
+    MenuExport,
 }
 
 enum AsyncEvent {
@@ -68,6 +77,10 @@ pub struct DiceCraftApp {
 
     ui_theme: UiTheme,
     applied_ui_theme: Option<UiTheme>,
+    is_compact_layout: bool,
+    applied_compact_style: Option<bool>,
+    mobile_drawer: MobileDrawer,
+    viewport_mt_cooldown: u8,
 
     fonts: Vec<FontEntry>,
     selected_face: usize,
@@ -132,6 +145,10 @@ impl DiceCraftApp {
             show_export_window: false,
             ui_theme,
             applied_ui_theme: None,
+            is_compact_layout: false,
+            applied_compact_style: None,
+            mobile_drawer: MobileDrawer::None,
+            viewport_mt_cooldown: 0,
             fonts,
             selected_face: 0,
             camera: OrbitCamera::default(),
@@ -141,7 +158,7 @@ impl DiceCraftApp {
             mesh: Arc::new(mesh),
             mesh_generation: 1,
             dirty: false,
-            status_message: "DiceCraft v1.1 ready — edits per dice type are retained automatically when switching."
+            status_message: "DiceCraft v1.2 ready — edits per dice type are retained automatically when switching."
                 .into(),
             gl_renderer: Arc::new(Mutex::new(gl_renderer)),
             async_inbox: Arc::new(Mutex::new(Vec::new())),
@@ -498,6 +515,370 @@ impl DiceCraftApp {
             }
         });
     }
+
+    fn active_type_summary(&self) -> String {
+        let cfg = self.active_config();
+        match cfg.dice_type {
+            DiceType::DX => format!("DX ({}-sided Trapezohedron)", cfg.dx_sides),
+            DiceType::CrystalDX => format!("Crystal DX ({}-sided Prism)", cfg.dx_sides),
+            DiceType::TopDX => format!("Top DX ({}-sided Asymmetric Bipyramid)", cfg.dx_sides),
+            DiceType::GyroDX => format!("Gyro DX ({}-sided Crystal-Trapezohedron)", cfg.dx_sides),
+            _ => cfg.dice_type.full_name().to_string(),
+        }
+    }
+
+    fn select_dice_type(&mut self, dt: DiceType) {
+        if self.active_type != dt {
+            self.active_type = dt;
+            let max_face = self.active_config().faces.len().saturating_sub(1);
+            self.selected_face = self.selected_face.min(max_face);
+            self.dirty = true;
+            self.status_message = format!("Switched to {}", dt.full_name());
+        }
+    }
+
+    fn save_active_die(&mut self) {
+        self.saved_types.insert(self.active_type);
+        self.export_selected.insert(self.active_type, true);
+        self.status_message = format!(
+            "Saved {} configuration ({} dice saved in set).",
+            self.active_type.full_name(),
+            self.saved_types.len()
+        );
+    }
+
+    fn reset_active_die(&mut self) {
+        let dt = self.active_type;
+        self.configs.insert(dt, DiceConfig::for_type(dt));
+        self.saved_types.remove(&dt);
+        self.selected_face = 0;
+        self.dirty = true;
+        self.status_message = format!("Reset {} to defaults.", dt.full_name());
+    }
+
+    fn show_external_links(&self, ui: &mut egui::Ui, ctx: &egui::Context, compact: bool) {
+        let h = if compact { 30.0 } else { 32.0 };
+        let font_sz = if compact { 12.5 } else { 14.0 };
+
+        let tip_btn = egui::Button::new(
+            egui::RichText::new("Open to Tips ☕")
+                .color(egui::Color32::BLACK)
+                .strong()
+                .size(font_sz),
+        )
+        .fill(egui::Color32::from_rgb(0xFF, 0xDD, 0x00))
+        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::BLACK))
+        .rounding(egui::Rounding::same(6.0))
+        .min_size(egui::vec2(if compact { 112.0 } else { 130.0 }, h));
+        if ui
+            .add(tip_btn)
+            .on_hover_text("Support DiceCraft on Buy Me a Coffee")
+            .clicked()
+        {
+            ctx.open_url(egui::OpenUrl::new_tab(
+                "https://www.buymeacoffee.com/NonchalantWombat",
+            ));
+        }
+
+        let gh_btn = egui::Button::new(
+            egui::RichText::new("GitHub")
+                .color(egui::Color32::WHITE)
+                .strong()
+                .size(font_sz),
+        )
+        .fill(egui::Color32::from_rgb(0x24, 0x29, 0x2F))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(0x6E, 0x76, 0x81),
+        ))
+        .rounding(egui::Rounding::same(6.0))
+        .min_size(egui::vec2(if compact { 68.0 } else { 78.0 }, h));
+        if ui
+            .add(gh_btn)
+            .on_hover_text("View source & releases on GitHub (NonchalantWombat/dicecraft)")
+            .clicked()
+        {
+            ctx.open_url(egui::OpenUrl::new_tab(
+                "https://github.com/NonchalantWombat/dicecraft",
+            ));
+        }
+
+        let dw_btn = egui::Button::new(
+            egui::RichText::new("DungeonWalls")
+                .color(egui::Color32::WHITE)
+                .strong()
+                .size(font_sz),
+        )
+        .fill(egui::Color32::from_rgb(0x3B, 0x35, 0x61))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(0x7C, 0x72, 0xA8),
+        ))
+        .rounding(egui::Rounding::same(6.0))
+        .min_size(egui::vec2(if compact { 104.0 } else { 118.0 }, h));
+        if ui
+            .add(dw_btn)
+            .on_hover_text("Visit DungeonWalls.studio")
+            .clicked()
+        {
+            ctx.open_url(egui::OpenUrl::new_tab("https://DungeonWalls.studio"));
+        }
+    }
+
+    fn show_mobile_dice_drawer_contents(&mut self, ui: &mut egui::Ui) {
+        ui.label(self.active_type_summary());
+        ui.add_space(4.0);
+
+        let cols = 4usize;
+        let gap = 6.0_f32;
+        let avail_w = (ui.available_width() - 4.0).max(200.0);
+        let cell_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(52.0);
+        let cell_h = 36.0_f32;
+
+        egui::Grid::new("mobile_dice_grid")
+            .num_columns(cols)
+            .spacing([gap, gap])
+            .show(ui, |ui| {
+                for (i, dt) in DiceType::ALL.into_iter().enumerate() {
+                    let selected = self.active_type == dt;
+                    let is_saved = self.saved_types.contains(&dt);
+                    let label = if is_saved {
+                        format!("{} •", dt.label())
+                    } else {
+                        dt.label().to_string()
+                    };
+                    let btn = egui::SelectableLabel::new(selected, label);
+                    if ui
+                        .add_sized(egui::vec2(cell_w, cell_h), btn)
+                        .on_hover_text(dt.full_name())
+                        .clicked()
+                    {
+                        self.select_dice_type(dt);
+                        self.mobile_drawer = MobileDrawer::None;
+                    }
+                    if (i + 1) % cols == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Save Die")
+                .on_hover_text("Save this die configuration independently for batch export")
+                .clicked()
+            {
+                self.save_active_die();
+            }
+            if ui
+                .button("Reset Die")
+                .on_hover_text("Reset only the currently viewed die to defaults")
+                .clicked()
+            {
+                self.reset_active_die();
+            }
+        });
+    }
+
+    fn show_mobile_menu_export_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.strong("Export 3D Models");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Export STL (ASCII)").clicked() {
+                self.trigger_export_ascii_stl();
+            }
+            if ui.button("Export STEP").clicked() {
+                self.trigger_export_step();
+            }
+            if ui.button("Export GLB").clicked() {
+                self.trigger_export_glb();
+            }
+            if ui.button("Export Set (.zip)…").clicked() {
+                self.show_export_window = true;
+                self.mobile_drawer = MobileDrawer::None;
+            }
+        });
+
+        ui.separator();
+        ui.strong("Presets");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Save Preset").clicked() {
+                self.trigger_save_preset();
+            }
+            if ui.button("Load Preset").clicked() {
+                self.trigger_load_preset();
+                self.mobile_drawer = MobileDrawer::None;
+            }
+        });
+
+        ui.separator();
+        ui.strong("View Options");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset View").clicked() {
+                self.camera = OrbitCamera::default();
+            }
+            if ui
+                .checkbox(&mut self.view_supports, "View Fin Supports")
+                .on_hover_text("Preview resin 3D-printing fin supports (vertex-down orientation)")
+                .changed()
+            {
+                self.dirty = true;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.checkbox(&mut self.wireframe, "Wireframe");
+        });
+
+        ui.separator();
+        ui.strong("Status & Mesh Info");
+        ui.small(&self.status_message);
+        ui.small(format!(
+            "{}  |  {} triangles  |  {} vertices",
+            self.active_type_summary(),
+            self.mesh.triangle_count(),
+            self.mesh.vertices.len()
+        ));
+
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            self.show_external_links(ui, ctx, true);
+        });
+    }
+
+    fn show_mobile_drawer_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        layout: LayoutMode,
+        top_bottom: f32,
+        bottom_top: f32,
+    ) {
+        let screen = ctx.screen_rect();
+        let pal = self.ui_theme.palette();
+        let (title, pos, drawer_w, drawer_h) = if layout.landscape {
+            let w = (screen.width() * 0.45)
+                .clamp(260.0, 360.0)
+                .min(screen.width() - 12.0);
+            let h = (bottom_top - top_bottom - 10.0).max(160.0);
+            let (title, x) = match self.mobile_drawer {
+                MobileDrawer::Dice => ("Dice Types", screen.left() + 6.0),
+                MobileDrawer::Settings => ("Settings", screen.left() + 6.0),
+                MobileDrawer::Faces => ("Face Editor", screen.right() - w - 6.0),
+                MobileDrawer::MenuExport => ("Menu & Export", screen.right() - w - 6.0),
+                MobileDrawer::None => return,
+            };
+            (title, egui::Pos2::new(x, top_bottom + 4.0), w, h)
+        } else {
+            let w = (screen.width() - 12.0).max(200.0);
+            let avail_h = (bottom_top - top_bottom - 10.0).max(180.0);
+            let h = (screen.height() * 0.56).clamp(220.0, avail_h);
+            let title = match self.mobile_drawer {
+                MobileDrawer::Dice => "Dice Types",
+                MobileDrawer::Settings => "Settings",
+                MobileDrawer::Faces => "Face Editor",
+                MobileDrawer::MenuExport => "Menu & Export",
+                MobileDrawer::None => return,
+            };
+            (
+                title,
+                egui::Pos2::new(screen.left() + 6.0, bottom_top - h - 4.0),
+                w,
+                h,
+            )
+        };
+
+        let mut close_clicked = false;
+        egui::Area::new(egui::Id::new("mobile_overlay_drawer"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .stroke(egui::Stroke::new(1.2_f32, pal.cell_selected_border))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.set_width((drawer_w - 16.0).max(180.0));
+                        ui.set_max_height((drawer_h - 16.0).max(120.0));
+                        ui.horizontal(|ui| {
+                            ui.strong(title);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("✕ Close").clicked() {
+                                        close_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        let scroll_h = (drawer_h - 54.0).max(80.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("mobile_drawer_scroll", title))
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.mobile_drawer {
+                                MobileDrawer::Dice => self.show_mobile_dice_drawer_contents(ui),
+                                MobileDrawer::Settings => self.show_settings_panel_contents(ui),
+                                MobileDrawer::Faces => self.show_face_editor_panel_contents(ui),
+                                MobileDrawer::MenuExport => {
+                                    self.show_mobile_menu_export_contents(ui, ctx)
+                                }
+                                MobileDrawer::None => {}
+                            });
+                    });
+            });
+        if close_clicked {
+            self.mobile_drawer = MobileDrawer::None;
+        }
+    }
+
+    fn show_floating_viewport_controls(&mut self, ui: &mut egui::Ui, pane_rect: egui::Rect) {
+        let pal = self.ui_theme.palette();
+        let btn_h = 28.0_f32;
+        let pad = 8.0_f32;
+        let overlay_w = 32.0 * 2.0 + 50.0 + 18.0;
+        let overlay_h = btn_h + 8.0;
+        let origin = egui::Pos2::new(
+            (pane_rect.right() - overlay_w - pad).max(pane_rect.left() + 4.0),
+            (pane_rect.bottom() - overlay_h - pad).max(pane_rect.top() + 4.0),
+        );
+        egui::Area::new(ui.id().with("mob_zoom_3d"))
+            .fixed_pos(origin)
+            .order(egui::Order::Middle)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::none()
+                    .fill(pal.grid_bg.gamma_multiply(0.90))
+                    .stroke(egui::Stroke::new(1.0_f32, pal.grid_border))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(4.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add_sized(egui::vec2(32.0, btn_h), egui::Button::new("−"))
+                                .clicked()
+                            {
+                                self.camera.distance =
+                                    (self.camera.distance * 1.25).clamp(14.0, 140.0);
+                            }
+                            if ui
+                                .add_sized(egui::vec2(32.0, btn_h), egui::Button::new("+"))
+                                .clicked()
+                            {
+                                self.camera.distance =
+                                    (self.camera.distance * 0.8).clamp(14.0, 140.0);
+                            }
+                            if ui
+                                .add_sized(egui::vec2(50.0, btn_h), egui::Button::new("Reset"))
+                                .clicked()
+                            {
+                                self.camera = OrbitCamera::default();
+                            }
+                        });
+                    });
+            });
+    }
 }
 
 impl eframe::App for DiceCraftApp {
@@ -509,9 +890,32 @@ impl eframe::App for DiceCraftApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let screen = ctx.screen_rect();
+        let layout = LayoutMode::from_viewport(screen.width(), screen.height());
+        if self.is_compact_layout != layout.compact {
+            self.is_compact_layout = layout.compact;
+            if !layout.compact {
+                self.mobile_drawer = MobileDrawer::None;
+            }
+        }
         if self.applied_ui_theme != Some(self.ui_theme) {
             ctx.set_visuals(self.ui_theme.build_egui_visuals());
             self.applied_ui_theme = Some(self.ui_theme);
+            self.applied_compact_style = None;
+        }
+        if self.applied_compact_style != Some(layout.compact) {
+            ctx.style_mut(|s| {
+                if layout.compact {
+                    s.spacing.interact_size.y = 28.0;
+                    s.spacing.item_spacing = egui::vec2(6.0, 5.0);
+                    s.spacing.slider_width = 130.0;
+                } else {
+                    s.spacing.interact_size.y = 18.0;
+                    s.spacing.item_spacing = egui::vec2(8.0, 3.0);
+                    s.spacing.slider_width = 100.0;
+                }
+            });
+            self.applied_compact_style = Some(layout.compact);
         }
 
         self.poll_async_events();
@@ -519,191 +923,215 @@ impl eframe::App for DiceCraftApp {
             self.rebuild_mesh();
         }
 
-        // Top toolbar: 2x polyhedral icon on left, 2 clean rows of controls, and "Open to Tips ☕" on farthest right
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                draw_polyhedral_icon(ui, 52.0, self.ui_theme);
-                ui.separator();
+        let mut top_bar_bottom = screen.top();
+        let mut bottom_bar_top = screen.bottom();
 
-                ui.vertical(|ui| {
-                    // Row 1: Dice types + Save/Reset Die
-                    ui.horizontal_wrapped(|ui| {
-                        for dt in DiceType::ALL {
-                            let selected = self.active_type == dt;
-                            let is_saved = self.saved_types.contains(&dt);
-                            let label = if is_saved {
-                                format!("{} •", dt.label())
+        if layout.compact {
+            // Compact Top Bar (single horizontal row for both landscape & portrait mobile)
+            let top_resp = egui::TopBottomPanel::top("mobile_top_bar").show(ctx, |ui| {
+                ui.add_space(1.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    draw_polyhedral_icon(ui, 24.0, self.ui_theme);
+                    let is_saved = self.saved_types.contains(&self.active_type);
+                    let die_lbl = if is_saved {
+                        format!("{} • ▾", self.active_type.label())
+                    } else {
+                        format!("{} ▾", self.active_type.label())
+                    };
+                    let d_open = self.mobile_drawer == MobileDrawer::Dice;
+                    if ui.selectable_label(d_open, die_lbl).clicked() {
+                        self.mobile_drawer = if d_open {
+                            MobileDrawer::None
+                        } else {
+                            MobileDrawer::Dice
+                        };
+                    }
+                    if ui
+                        .button("Save")
+                        .on_hover_text("Save active die configuration for batch export")
+                        .clicked()
+                    {
+                        self.save_active_die();
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let m_open = self.mobile_drawer == MobileDrawer::MenuExport;
+                        if ui.selectable_label(m_open, "Menu").clicked() {
+                            self.mobile_drawer = if m_open {
+                                MobileDrawer::None
                             } else {
-                                dt.label().to_string()
+                                MobileDrawer::MenuExport
                             };
-                            let hover = if is_saved {
-                                format!("{} (saved edits retained)", dt.full_name())
-                            } else {
-                                dt.full_name().to_string()
-                            };
-                            let resp = ui.selectable_label(selected, label).on_hover_text(hover);
-                            if resp.clicked() && !selected {
-                                self.active_type = dt;
-                                let max_face = self.active_config().faces.len().saturating_sub(1);
-                                self.selected_face = self.selected_face.min(max_face);
-                                self.dirty = true;
-                                self.status_message = format!("Switched to {}", dt.full_name());
+                        }
+                        if layout.landscape {
+                            let f_open = self.mobile_drawer == MobileDrawer::Faces;
+                            if ui.selectable_label(f_open, "Faces").clicked() {
+                                self.mobile_drawer = if f_open {
+                                    MobileDrawer::None
+                                } else {
+                                    MobileDrawer::Faces
+                                };
+                            }
+                            let s_open = self.mobile_drawer == MobileDrawer::Settings;
+                            if ui.selectable_label(s_open, "Settings").clicked() {
+                                self.mobile_drawer = if s_open {
+                                    MobileDrawer::None
+                                } else {
+                                    MobileDrawer::Settings
+                                };
                             }
                         }
-
-                        ui.separator();
-                        if ui
-                            .button("Save Die")
-                            .on_hover_text(
-                                "Save this die configuration independently for batch export",
-                            )
-                            .clicked()
-                        {
-                            self.saved_types.insert(self.active_type);
-                            self.export_selected.insert(self.active_type, true);
-                            self.status_message = format!(
-                                "Saved {} configuration ({} dice saved in set).",
-                                self.active_type.full_name(),
-                                self.saved_types.len()
-                            );
-                        }
-                        if ui
-                            .button("Reset Die")
-                            .on_hover_text("Reset only the currently viewed die to defaults")
-                            .clicked()
-                        {
-                            let dt = self.active_type;
-                            self.configs.insert(dt, DiceConfig::for_type(dt));
-                            self.saved_types.remove(&dt);
-                            self.selected_face = 0;
-                            self.dirty = true;
-                            self.status_message = format!("Reset {} to defaults.", dt.full_name());
-                        }
-                    });
-
-                    // Row 2: Export, Presets, and View controls
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Export STL (ASCII)").clicked() {
-                            self.trigger_export_ascii_stl();
-                        }
-                        if ui.button("Export STEP").clicked() {
-                            self.trigger_export_step();
-                        }
-                        if ui
-                            .button("Export GLB")
-                            .on_hover_text(
-                                "Export binary glTF 2.0 (.glb) with embedded PBR textures & materials",
-                            )
-                            .clicked()
-                        {
-                            self.trigger_export_glb();
-                        }
-                        if ui
-                            .selectable_label(self.show_export_window, "Export Set (.zip)…")
-                            .on_hover_text(
-                                "Select multiple dice types and export all into a single .zip",
-                            )
-                            .clicked()
-                        {
-                            self.show_export_window = !self.show_export_window;
-                        }
-
-                        ui.separator();
-                        if ui.button("Save Preset").clicked() {
-                            self.trigger_save_preset();
-                        }
-                        if ui.button("Load Preset").clicked() {
-                            self.trigger_load_preset();
-                        }
-
-                        ui.separator();
-                        if ui.button("Reset View").clicked() {
-                            self.camera = OrbitCamera::default();
-                        }
-                        if ui
-                            .checkbox(&mut self.view_supports, "View Fin Supports")
-                            .on_hover_text(
-                                "Preview resin 3D-printing fin supports (vertex-down orientation)",
-                            )
-                            .changed()
-                        {
-                            self.dirty = true;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        ui.checkbox(&mut self.wireframe, "Wireframe");
                     });
                 });
-
-                // Farthest right of the upper menu region
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let tip_btn = egui::Button::new(
-                        egui::RichText::new("Open to Tips ☕")
-                            .color(egui::Color32::BLACK)
-                            .strong()
-                            .size(14.0),
-                    )
-                    .fill(egui::Color32::from_rgb(0xFF, 0xDD, 0x00))
-                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::BLACK))
-                    .rounding(egui::Rounding::same(6.0))
-                    .min_size(egui::vec2(130.0, 32.0));
-                    if ui
-                        .add(tip_btn)
-                        .on_hover_text("Support DiceCraft on Buy Me a Coffee")
-                        .clicked()
-                    {
-                        ctx.open_url(egui::OpenUrl::new_tab(
-                            "https://www.buymeacoffee.com/NonchalantWombat",
-                        ));
-                    }
-
-                    let gh_btn = egui::Button::new(
-                        egui::RichText::new("GitHub")
-                            .color(egui::Color32::WHITE)
-                            .strong()
-                            .size(14.0),
-                    )
-                    .fill(egui::Color32::from_rgb(0x24, 0x29, 0x2F))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(0x6E, 0x76, 0x81),
-                    ))
-                    .rounding(egui::Rounding::same(6.0))
-                    .min_size(egui::vec2(78.0, 32.0));
-                    if ui
-                        .add(gh_btn)
-                        .on_hover_text("View source & releases on GitHub (NonchalantWombat/dicecraft)")
-                        .clicked()
-                    {
-                        ctx.open_url(egui::OpenUrl::new_tab(
-                            "https://github.com/NonchalantWombat/dicecraft",
-                        ));
-                    }
-
-                    let dw_btn = egui::Button::new(
-                        egui::RichText::new("DungeonWalls")
-                            .color(egui::Color32::WHITE)
-                            .strong()
-                            .size(14.0),
-                    )
-                    .fill(egui::Color32::from_rgb(0x3B, 0x35, 0x61))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(0x7C, 0x72, 0xA8),
-                    ))
-                    .rounding(egui::Rounding::same(6.0))
-                    .min_size(egui::vec2(118.0, 32.0));
-                    if ui
-                        .add(dw_btn)
-                        .on_hover_text("Visit DungeonWalls.studio")
-                        .clicked()
-                    {
-                        ctx.open_url(egui::OpenUrl::new_tab("https://DungeonWalls.studio"));
-                    }
-                });
+                ui.add_space(1.0);
             });
-            ui.add_space(2.0);
-        });
+            top_bar_bottom = top_resp.response.rect.bottom();
+
+            // Portrait-only thumb-friendly bottom navigation bar
+            if !layout.landscape {
+                let bot_resp = egui::TopBottomPanel::bottom("mobile_bottom_bar").show(ctx, |ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let btn_w = ((ui.available_width() - 18.0) / 4.0).max(58.0);
+                        let h = 32.0_f32;
+                        for (drawer, label) in [
+                            (MobileDrawer::Dice, "Dice"),
+                            (MobileDrawer::Settings, "Settings"),
+                            (MobileDrawer::Faces, "Faces"),
+                            (MobileDrawer::MenuExport, "Export"),
+                        ] {
+                            let active = self.mobile_drawer == drawer;
+                            if ui
+                                .add_sized(
+                                    egui::vec2(btn_w, h),
+                                    egui::SelectableLabel::new(active, label),
+                                )
+                                .clicked()
+                            {
+                                self.mobile_drawer = if active {
+                                    MobileDrawer::None
+                                } else {
+                                    drawer
+                                };
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                });
+                bottom_bar_top = bot_resp.response.rect.top();
+            }
+        } else {
+            // Desktop Top toolbar: 2x polyhedral icon on left, 2 clean rows of controls, and links on farthest right
+            egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    draw_polyhedral_icon(ui, 52.0, self.ui_theme);
+                    ui.separator();
+
+                    ui.vertical(|ui| {
+                        // Row 1: Dice types + Save/Reset Die
+                        ui.horizontal_wrapped(|ui| {
+                            for dt in DiceType::ALL {
+                                let selected = self.active_type == dt;
+                                let is_saved = self.saved_types.contains(&dt);
+                                let label = if is_saved {
+                                    format!("{} •", dt.label())
+                                } else {
+                                    dt.label().to_string()
+                                };
+                                let hover = if is_saved {
+                                    format!("{} (saved edits retained)", dt.full_name())
+                                } else {
+                                    dt.full_name().to_string()
+                                };
+                                let resp =
+                                    ui.selectable_label(selected, label).on_hover_text(hover);
+                                if resp.clicked() && !selected {
+                                    self.select_dice_type(dt);
+                                }
+                            }
+
+                            ui.separator();
+                            if ui
+                                .button("Save Die")
+                                .on_hover_text(
+                                    "Save this die configuration independently for batch export",
+                                )
+                                .clicked()
+                            {
+                                self.save_active_die();
+                            }
+                            if ui
+                                .button("Reset Die")
+                                .on_hover_text("Reset only the currently viewed die to defaults")
+                                .clicked()
+                            {
+                                self.reset_active_die();
+                            }
+                        });
+
+                        // Row 2: Export, Presets, and View controls
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Export STL (ASCII)").clicked() {
+                                self.trigger_export_ascii_stl();
+                            }
+                            if ui.button("Export STEP").clicked() {
+                                self.trigger_export_step();
+                            }
+                            if ui
+                                .button("Export GLB")
+                                .on_hover_text(
+                                    "Export binary glTF 2.0 (.glb) with embedded PBR textures & materials",
+                                )
+                                .clicked()
+                            {
+                                self.trigger_export_glb();
+                            }
+                            if ui
+                                .selectable_label(self.show_export_window, "Export Set (.zip)…")
+                                .on_hover_text(
+                                    "Select multiple dice types and export all into a single .zip",
+                                )
+                                .clicked()
+                            {
+                                self.show_export_window = !self.show_export_window;
+                            }
+
+                            ui.separator();
+                            if ui.button("Save Preset").clicked() {
+                                self.trigger_save_preset();
+                            }
+                            if ui.button("Load Preset").clicked() {
+                                self.trigger_load_preset();
+                            }
+
+                            ui.separator();
+                            if ui.button("Reset View").clicked() {
+                                self.camera = OrbitCamera::default();
+                            }
+                            if ui
+                                .checkbox(&mut self.view_supports, "View Fin Supports")
+                                .on_hover_text(
+                                    "Preview resin 3D-printing fin supports (vertex-down orientation)",
+                                )
+                                .changed()
+                            {
+                                self.dirty = true;
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            ui.checkbox(&mut self.wireframe, "Wireframe");
+                        });
+                    });
+
+                    // Farthest right of the upper menu region
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.show_external_links(ui, ctx, false);
+                    });
+                });
+                ui.add_space(2.0);
+            });
+        }
 
         // Batch Export Dice Set (.zip) modal window
         if self.show_export_window {
@@ -714,9 +1142,14 @@ impl eframe::App for DiceCraftApp {
                 .collapsible(false)
                 .resizable(false)
                 .default_width(340.0)
+                .max_width((screen.width() - 24.0).max(220.0))
+                .max_height((screen.height() - 48.0).max(220.0))
                 .show(ctx, |ui| {
-                    ui.label("Check the dice types to include in the .zip archive. All edits made to each die are retained.");
-                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height((screen.height() - 110.0).max(160.0))
+                        .show(ui, |ui| {
+                            ui.label("Check the dice types to include in the .zip archive. All edits made to each die are retained.");
+                            ui.add_space(6.0);
 
                     ui.horizontal(|ui| {
                         if ui.button("Select All").clicked() {
@@ -805,6 +1238,7 @@ impl eframe::App for DiceCraftApp {
                             do_export_zip = true;
                         }
                     });
+                        });
                 });
             self.show_export_window = open;
             if do_export_zip {
@@ -812,40 +1246,133 @@ impl eframe::App for DiceCraftApp {
             }
         }
 
-        // Bottom status bar
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status_message);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cfg = self.active_config();
-                    let type_text = match cfg.dice_type {
-                        DiceType::DX => format!("DX ({}-sided Trapezohedron)", cfg.dx_sides),
-                        DiceType::CrystalDX => {
-                            format!("Crystal DX ({}-sided Prism)", cfg.dx_sides)
-                        }
-                        DiceType::TopDX => {
-                            format!("Top DX ({}-sided Asymmetric Bipyramid)", cfg.dx_sides)
-                        }
-                        DiceType::GyroDX => {
-                            format!("Gyro DX ({}-sided Crystal-Trapezohedron)", cfg.dx_sides)
-                        }
-                        _ => cfg.dice_type.full_name().to_string(),
-                    };
-                    ui.label(format!(
-                        "{type_text}  |  {} triangles  |  {} vertices",
-                        self.mesh.triangle_count(),
-                        self.mesh.vertices.len()
-                    ));
+        if !layout.compact {
+            // Desktop Bottom status bar
+            egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(&self.status_message);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(format!(
+                            "{}  |  {} triangles  |  {} vertices",
+                            self.active_type_summary(),
+                            self.mesh.triangle_count(),
+                            self.mesh.vertices.len()
+                        ));
+                    });
                 });
             });
-        });
 
-        // Left sidebar: Global geometry, chamfer/fillet, font, and appearance
-        egui::SidePanel::left("global_panel")
-            .resizable(true)
-            .default_width(265.0)
+            // Desktop Left sidebar: Global geometry, chamfer/fillet, font, and appearance
+            egui::SidePanel::left("global_panel")
+                .resizable(true)
+                .default_width(265.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.show_settings_panel_contents(ui);
+                    });
+                });
+
+            // Desktop Right sidebar: Per-face editor & custom SVG overrides
+            egui::SidePanel::right("face_panel")
+                .resizable(true)
+                .default_width(270.0)
+                .show(ctx, |ui| {
+                    self.show_face_editor_panel_contents(ui);
+                });
+        }
+
+        // Central 3D viewport
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(self.ui_theme.palette().viewport_backdrop))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+
+                // Multi-touch pinch zoom (mobile/tablet)
+                let mt = ui.input(|i| i.multi_touch());
+                if let Some(mt) = mt {
+                    if response.hovered() || response.dragged() || rect.contains(mt.start_pos) {
+                        if (mt.zoom_delta - 1.0).abs() > 1e-4 {
+                            self.camera.distance =
+                                (self.camera.distance / mt.zoom_delta).clamp(14.0, 140.0);
+                        }
+                        self.viewport_mt_cooldown = 4;
+                    }
+                } else if self.viewport_mt_cooldown > 0 {
+                    self.viewport_mt_cooldown -= 1;
+                }
+
+                let single_touch_ok = mt.is_none() && self.viewport_mt_cooldown == 0;
+                if single_touch_ok && response.dragged_by(egui::PointerButton::Primary) {
+                    let delta = response.drag_delta();
+                    self.camera.yaw -= delta.x * 0.01;
+                    self.camera.pitch = (self.camera.pitch + delta.y * 0.01).clamp(-1.52, 1.52);
+                }
+                if response.hovered() {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll.abs() > 0.01 {
+                        self.camera.distance =
+                            (self.camera.distance * (1.0 - scroll * 0.002)).clamp(14.0, 140.0);
+                    }
+                }
+                if single_touch_ok && response.double_clicked() {
+                    self.camera = OrbitCamera::default();
+                }
+
+                let aspect = rect.width() / rect.height().max(1.0);
+                let camera = self.camera;
+                let mesh = self.mesh.clone();
+                let generation = self.mesh_generation;
+                let body_color = self.active_config().body_color;
+                let ink_color = self.active_config().ink_color;
+                let selected_face = Some(self.selected_face);
+                let wireframe = self.wireframe;
+                let renderer_arc = self.gl_renderer.clone();
+
+                let callback = egui::PaintCallback {
+                    rect,
+                    callback: Arc::new(eframe::egui_glow::CallbackFn::new(
+                        move |_info, painter| {
+                            let gl = painter.gl();
+                            let mut guard = renderer_arc.lock().unwrap();
+                            if let Some(renderer) = guard.as_mut() {
+                                renderer.upload_if_needed(gl, &mesh, generation);
+                                renderer.paint(
+                                    gl,
+                                    aspect,
+                                    camera,
+                                    body_color,
+                                    ink_color,
+                                    selected_face,
+                                    wireframe,
+                                );
+                            }
+                        },
+                    )),
+                };
+                ui.painter().add(callback);
+
+                if self.is_compact_layout && self.mobile_drawer == MobileDrawer::None {
+                    self.show_floating_viewport_controls(ui, rect);
+                }
+            });
+
+        if layout.compact && self.mobile_drawer != MobileDrawer::None {
+            self.show_mobile_drawer_overlay(ctx, layout, top_bar_bottom, bottom_bar_top);
+        }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            if let Some(renderer) = self.gl_renderer.lock().unwrap().take() {
+                renderer.destroy(gl);
+            }
+        }
+    }
+}
+
+impl DiceCraftApp {
+    fn show_settings_panel_contents(&mut self, ui: &mut egui::Ui) {
                     let mut modified = false;
                     let mut load_coin_svg = false;
                     let mut load_font = false;
@@ -1497,14 +2024,9 @@ impl eframe::App for DiceCraftApp {
                     if load_font {
                         self.trigger_load_font();
                     }
-                });
-            });
+    }
 
-        // Right sidebar: Per-face editor & custom SVG overrides
-        egui::SidePanel::right("face_panel")
-            .resizable(true)
-            .default_width(270.0)
-            .show(ctx, |ui| {
+    fn show_face_editor_panel_contents(&mut self, ui: &mut egui::Ui) {
                 ui.heading("Face Editor");
                 ui.checkbox(
                     &mut self.auto_focus_face,
@@ -1542,7 +2064,7 @@ impl eframe::App for DiceCraftApp {
                 grid_frame.show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("face_list_scroll")
-                        .max_height(210.0)
+                        .max_height(if self.is_compact_layout { 165.0 } else { 210.0 })
                         .show(ui, |ui| {
                             let avail_w = (ui.available_width() - 4.0).max(160.0);
                             let cell_w = (avail_w / (cols as f32)).floor().max(44.0);
@@ -1735,72 +2257,6 @@ impl eframe::App for DiceCraftApp {
                         self.camera.focus_normal(pf.normal);
                     }
                 }
-            });
-
-        // Central 3D viewport
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(self.ui_theme.palette().viewport_backdrop))
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-
-                if response.dragged_by(egui::PointerButton::Primary) {
-                    let delta = response.drag_delta();
-                    self.camera.yaw -= delta.x * 0.01;
-                    self.camera.pitch = (self.camera.pitch + delta.y * 0.01).clamp(-1.52, 1.52);
-                }
-                if response.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll.abs() > 0.01 {
-                        self.camera.distance =
-                            (self.camera.distance * (1.0 - scroll * 0.002)).clamp(14.0, 140.0);
-                    }
-                }
-                if response.double_clicked() {
-                    self.camera = OrbitCamera::default();
-                }
-
-                let aspect = rect.width() / rect.height().max(1.0);
-                let camera = self.camera;
-                let mesh = self.mesh.clone();
-                let generation = self.mesh_generation;
-                let body_color = self.active_config().body_color;
-                let ink_color = self.active_config().ink_color;
-                let selected_face = Some(self.selected_face);
-                let wireframe = self.wireframe;
-                let renderer_arc = self.gl_renderer.clone();
-
-                let callback = egui::PaintCallback {
-                    rect,
-                    callback: Arc::new(eframe::egui_glow::CallbackFn::new(
-                        move |_info, painter| {
-                            let gl = painter.gl();
-                            let mut guard = renderer_arc.lock().unwrap();
-                            if let Some(renderer) = guard.as_mut() {
-                                renderer.upload_if_needed(gl, &mesh, generation);
-                                renderer.paint(
-                                    gl,
-                                    aspect,
-                                    camera,
-                                    body_color,
-                                    ink_color,
-                                    selected_face,
-                                    wireframe,
-                                );
-                            }
-                        },
-                    )),
-                };
-                ui.painter().add(callback);
-            });
-    }
-
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        if let Some(gl) = gl {
-            if let Some(renderer) = self.gl_renderer.lock().unwrap().take() {
-                renderer.destroy(gl);
-            }
-        }
     }
 }
 

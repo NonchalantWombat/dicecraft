@@ -22,7 +22,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 560.0])
-            .with_title("DiceCraft v1.1 — 3D Polyhedral Dice Generator")
+            .with_title("DiceCraft v1.2 — 3D Polyhedral Dice Generator")
             .with_icon(std::sync::Arc::new(icon::create_window_icon())),
         depth_buffer: 24,
         ..Default::default()
@@ -1174,5 +1174,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn responsive_mobile_layout_breakpoints_work() {
+        use crate::model::LayoutMode;
+
+        let desktop = LayoutMode::from_viewport(1280.0, 800.0);
+        assert!(!desktop.compact && desktop.landscape);
+
+        let phone_land = LayoutMode::from_viewport(844.0, 390.0);
+        assert!(phone_land.compact && phone_land.landscape);
+
+        let phone_port = LayoutMode::from_viewport(390.0, 844.0);
+        assert!(phone_port.compact && !phone_port.landscape);
+
+        let wide_short = LayoutMode::from_viewport(1000.0, 460.0);
+        assert!(wide_short.compact && wide_short.landscape);
+
+        let narrow_tablet = LayoutMode::from_viewport(800.0, 700.0);
+        assert!(narrow_tablet.compact && narrow_tablet.landscape);
     }
 }
