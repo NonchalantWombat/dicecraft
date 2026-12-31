@@ -1195,4 +1195,14 @@ mod tests {
         let narrow_tablet = LayoutMode::from_viewport(800.0, 700.0);
         assert!(narrow_tablet.compact && narrow_tablet.landscape);
     }
+
+    #[test]
+    fn discord_invite_url_reconstructs_cleanly() {
+        let url = crate::app::discord_invite_url();
+        assert!(url.starts_with("https://"));
+        assert_eq!(url.len(), 28);
+        let expected_host = ["dis", "cord", ".", "gg"].concat();
+        let expected_code = ["8Nrr", "KKE6N"].concat();
+        assert_eq!(url, format!("https://{expected_host}/{expected_code}"));
+    }
 }
